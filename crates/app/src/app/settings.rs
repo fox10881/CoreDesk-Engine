@@ -409,6 +409,10 @@ static VIDEO_SWAP_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// cache — indistinguishable from a user apply by mtime alone — so for the
 /// first seconds after install a differing static report keeps the video.
 const VIDEO_RETIRE_GRACE: Duration = Duration::from_secs(30);
+/// How long a differing static wallpaper must persist before the video retires —
+/// covers the display/power re-enum window where Windows re-points SPI at the
+/// same image under its canonical name (img19.jpg over the Transcoded baseline).
+const VIDEO_RETIRE_DEFER: Duration = Duration::from_secs(4);
 
 /// Consecutive shell-up start failures before `ensure_video_wallpaper` stops
 /// auto-retrying — a genuinely broken file would otherwise churn a worker
@@ -2983,6 +2987,9 @@ impl App {
                             recorded_at: std::time::SystemTime::now(),
                             recorded_instant: std::time::Instant::now(),
                         });
+                    // A fresh baseline re-anchors the comparison — a retire armed
+                    // under a previous player must not fire on the new one.
+                    self.pending_video_retire = None;
                     self.video_start_failures = 0;
                     self.wmf_player = Some(player);
                     self.capture_live_wallpapers(Duration::ZERO);
@@ -3376,6 +3383,7 @@ impl App {
     pub(super) fn retire_video_for_static(&mut self, static_path: Option<&Path>) {
         let player_alive = self.wmf_player.as_ref().is_some_and(|p| p.is_alive());
         let (Some(baseline), Some(path)) = (self.static_under_video.as_ref(), static_path) else {
+            self.pending_video_retire = None;
             return;
         };
         let now = (
@@ -3383,6 +3391,7 @@ impl App {
             std::fs::metadata(path).and_then(|m| m.modified()).ok(),
         );
         if !player_alive || (now.0 == baseline.path && now.1 == baseline.mtime) {
+            self.pending_video_retire = None;
             return;
         }
         if self.is_shell_reassert(&Some(now.clone())) {
@@ -3427,6 +3436,30 @@ impl App {
             );
             return;
         }
+        // Transient writes during display/power churn must not kill the player:
+        // first sighting only arms a pending retire — a difference that is still
+        // there after the settle window retires for real. A different path
+        // resets the wait (another apply landed in between).
+        match &self.pending_video_retire {
+            Some((since, pending)) if pending == &now.0 => {
+                if since.elapsed() < VIDEO_RETIRE_DEFER {
+                    tracing::debug!(
+                        applied = %now.0.display(),
+                        "static wallpaper still differs; deferring video retire"
+                    );
+                    return;
+                }
+            }
+            _ => {
+                tracing::debug!(
+                    applied = %now.0.display(),
+                    "static wallpaper differs; deferring video retire"
+                );
+                self.pending_video_retire = Some((Instant::now(), now.0.clone()));
+                return;
+            }
+        }
+        self.pending_video_retire = None;
         tracing::info!(
             applied = %now.0.display(),
             was = %baseline.path.display(),

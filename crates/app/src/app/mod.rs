@@ -420,6 +420,11 @@ pub struct App {
     /// recording instants, which anchor the shell re-assert checks at cold boot.
     /// `None` when no video has run.
     static_under_video: Option<settings::StaticBaseline>,
+    /// First sighting of a static wallpaper differing from the video's baseline —
+    /// the retire waits for the difference to persist so a transient re-point
+    /// (wake → monitor re-id → SPI resolved to the same image's canonical name)
+    /// cannot kill the player. A real user apply only pays one extra check.
+    pending_video_retire: Option<(Instant, PathBuf)>,
     /// Consecutive WMF start failures observed while the shell was up —
     /// `ensure_video_wallpaper` stops auto-retrying at the cap until
     /// wallpaper intent changes (`invalidate_video_swap` resets it).
@@ -1508,6 +1513,7 @@ impl App {
             video_transcode_seen: std::collections::HashSet::new(),
             pending_video_toast: false,
             static_under_video: None,
+            pending_video_retire: None,
             video_start_failures: 0,
             // A fresh process start counts as a shell-rebuild window: on cold
             // boot (and on restarts while our own shell stylers re-arm) the
