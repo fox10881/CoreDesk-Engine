@@ -3,9 +3,9 @@
 use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode};
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_CLOCK_PROBE, WM_APP_COMMAND, WM_APP_FRAME,
-    WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE,
-    WM_APP_SHELL_CHANGED, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_TRAY,
-    WM_APP_VIZ_PROBE, WM_APP_WALLPAPER,
+    WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER, WM_APP_MEDIA_PROBE, WM_APP_PEEK_FOCUSED,
+    WM_APP_PREWARM_DONE, WM_APP_SHELL_CHANGED, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK,
+    WM_APP_TRAY, WM_APP_VIZ_PROBE, WM_APP_WALLPAPER,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -700,6 +700,17 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 app.apply_viz_theme(sample);
+                            }
+                            Some(0)
+                        }
+                        WM_APP_MEDIA_PROBE => {
+                            // Free the parked slot even when the UI is busy —
+                            // a forged token just finds nothing.
+                            if let Some(json) = crate::media::take(lparam)
+                                && let Ok(guard) = cell.try_borrow()
+                                && let Some(app) = guard.as_ref()
+                            {
+                                app.push_media_info(&json);
                             }
                             Some(0)
                         }

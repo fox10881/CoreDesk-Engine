@@ -903,6 +903,9 @@ impl App {
             Ok(host) => {
                 self.register_widget(host.hwnd(), "visualizer widget registered");
                 self.visualizer_host = Some(host);
+                // The GSMTC worker exists to feed music designs — start it
+                // lazily on the first host so a viz-free install never polls.
+                crate::media::start(self.control.hwnd().0 as isize);
                 if let Some(e) = self.visualizer.as_mut() {
                     e.set_active(true);
                 }
@@ -1289,6 +1292,15 @@ impl App {
             &self.state.config.settings,
             Some(&sample),
         ));
+    }
+
+    /// `WM_APP_MEDIA_PROBE` delivery — forwards the parked now-playing JSON
+    /// to the visualizer widget (music designs consume `t:"mediaInfo"`;
+    /// other designs ignore it).
+    pub(super) fn push_media_info(&self, json: &str) {
+        if let Some(h) = &self.visualizer_host {
+            h.post_json(json);
+        }
     }
 
     /// Visualizer counterpart of `probe_clock_backdrop`: samples the region
@@ -1802,6 +1814,12 @@ impl App {
                         &self.state.config.settings.visualizer_style,
                     ));
                     h.post_json(&viz_theme_json(&self.state.config.settings, None));
+                    // Replay the last now-playing snapshot so a freshly
+                    // loaded (or swapped-in) music design isn't blind until
+                    // the next signature diff.
+                    if let Some(j) = crate::media::latest() {
+                        h.post_json(&j);
+                    }
                     window::show_normal(h.hwnd());
                 }
                 self.probe_viz_backdrop();
@@ -1813,6 +1831,13 @@ impl App {
             Some("vizDiag") => {
                 let vis = self.visualizer_host.as_ref().and_then(|h| h.comp_visible());
                 tracing::info!(msg = %v, ctl_visible = ?vis, "visualizer page diagnostic");
+            }
+            // Transport buttons from a media-capable widget design — the
+            // GSMTC call runs off-thread inside `media::command`.
+            Some("mediaCmd") => {
+                if let Some(cmd) = v.get("cmd").and_then(|c| c.as_str()) {
+                    crate::media::command(cmd);
+                }
             }
             // Drag/resize ended — the bounds are per design: the rect lands
             // on the active style's `widget_params` entry.

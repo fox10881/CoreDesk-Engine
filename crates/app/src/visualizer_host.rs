@@ -271,7 +271,10 @@ impl VisualizerHost {
                 (cw, ch),
                 &document,
                 move |json| {
-                    if widget_doc::widget_message_allowed(&json, &["vizReady", "vizDiag"]) {
+                    if widget_doc::widget_message_allowed(
+                        &json,
+                        &["vizReady", "vizDiag", "mediaCmd"],
+                    ) {
                         queue.push(Command::SettingsMessage(json));
                     }
                 },
