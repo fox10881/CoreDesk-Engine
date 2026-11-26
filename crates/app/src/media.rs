@@ -53,10 +53,7 @@ fn publish(json: String) -> isize {
 
 /// The most recent payload, for a freshly loaded design.
 pub fn latest() -> Option<String> {
-    LATEST
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone()
+    LATEST.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// Control-window side of the relay — `lparam` is the parked token; `None`
@@ -110,7 +107,10 @@ fn read_art(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) ->
     } else {
         "image/jpeg".to_string()
     };
-    Some(format!("data:{mime};base64,{}", coredesk_core::base64::encode(&buf)))
+    Some(format!(
+        "data:{mime};base64,{}",
+        coredesk_core::base64::encode(&buf)
+    ))
 }
 
 /// One polling pass — `Some(json)` only when something moved since the
@@ -126,7 +126,10 @@ fn poll(last_sig: &mut String, art_key: &mut String, art_uri: &mut String) -> Op
         *art_key = String::new();
         return Some("{\"t\":\"mediaInfo\",\"state\":\"none\"}".into());
     };
-    let props = session.TryGetMediaPropertiesAsync().ok().and_then(|o| block(&o).ok());
+    let props = session
+        .TryGetMediaPropertiesAsync()
+        .ok()
+        .and_then(|o| block(&o).ok());
     let info = session.GetPlaybackInfo().ok()?;
     let (status, controls) = (info.PlaybackStatus().ok()?, info.Controls().ok()?);
     let (title, artist, album) = props
@@ -220,17 +223,11 @@ pub fn command(cmd: &str) {
                 return;
             };
             let r = match cmd.as_str() {
-                "prev" => session
-                    .TrySkipPreviousAsync()
-                    .and_then(|o| block(&o)),
-                "next" => session
-                    .TrySkipNextAsync()
-                    .and_then(|o| block(&o)),
+                "prev" => session.TrySkipPreviousAsync().and_then(|o| block(&o)),
+                "next" => session.TrySkipNextAsync().and_then(|o| block(&o)),
                 "play" => session.TryPlayAsync().and_then(|o| block(&o)),
                 "pause" => session.TryPauseAsync().and_then(|o| block(&o)),
-                _ => session
-                    .TryTogglePlayPauseAsync()
-                    .and_then(|o| block(&o)),
+                _ => session.TryTogglePlayPauseAsync().and_then(|o| block(&o)),
             };
             if let Err(e) = r {
                 tracing::debug!(?cmd, ?e, "media transport command failed");
