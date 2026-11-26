@@ -17,6 +17,21 @@ mod icons;
 mod ipc_server;
 mod layout;
 mod marquee_band;
+mod media;
+// GSMTC bindings (tools/bindgen/media.txt) — generated surface keeps its
+// WinRT naming.
+#[allow(
+    non_snake_case,
+    non_upper_case_globals,
+    non_camel_case_types,
+    clippy::upper_case_acronyms,
+    clippy::missing_transmute_annotations,
+    clippy::useless_transmute,
+    clippy::useless_conversion,
+    dead_code,
+    unused_imports
+)]
+mod media_bindings;
 mod notice;
 mod peek;
 mod peek_search;
