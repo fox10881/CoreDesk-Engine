@@ -25,6 +25,7 @@
     display: flex; align-items: center; justify-content: center;
   }
   body.paused .card { filter: saturate(0.5) brightness(0.6); }
+  .card { transform-origin: center; }
 
   .card {
     position: relative; overflow: hidden;
@@ -206,6 +207,18 @@ function draw(now) {
   els.glow.style.transform = `scale(${1 + snap.level * 0.22})`;
 }
 
+/* card hugs the host window — one transform scales the whole card to
+   ~96% of the limiting dimension, so the window stays only slightly
+   larger than the card at any stored bounds. */
+function refit() {
+  card.style.transform = '';
+  const r = card.getBoundingClientRect();
+  const s = Math.min(innerWidth / (r.width || 1), innerHeight / (r.height || 1), 1) * 0.96;
+  card.style.transform = `scale(${s})`;
+  fit();
+}
+addEventListener('resize', refit);
+
 /* media commands → host (allowlisted `mediaCmd`) */
 function cmd(c) { if (wv) wv.postMessage({ type: 'mediaCmd', cmd: c }); }
 els.prev.addEventListener('click', () => cmd('prev'));
@@ -226,6 +239,7 @@ function applyMedia(m) {
   els.artist.textContent = has ? (m.artist || '') : '';
   if (m.art) { els.art.src = m.art; els.art.hidden = false; els.ph.hidden = true; }
   else { els.art.hidden = true; els.ph.hidden = false; }
+  refit();
 }
 
 if (wv) {
