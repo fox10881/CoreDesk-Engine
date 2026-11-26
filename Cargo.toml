@@ -28,6 +28,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",
 ] }
+windows-future = "0.100"
 windows-numerics = "0.100"
 windows-window = "0.100"
 windows-canvas = { version = "0.100", features = ["composition"] }

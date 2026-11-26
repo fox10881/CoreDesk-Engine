@@ -14,6 +14,7 @@ fn main() {
             "tools/bindgen/capture.txt".to_string(),
             "tools/bindgen/wmf.txt".to_string(),
             "tools/bindgen/wasapi.txt".to_string(),
+            "tools/bindgen/media.txt".to_string(),
         ],
         v => v,
     };

@@ -1,0 +1,45 @@
+--out crates/app/src/media_bindings.rs
+--flat --dead-code
+
+// GSMTC now-playing feed + transport (`media.rs`): session manager query,
+// media properties + thumbnail stream, playback info/controls, and the
+// DataReader path that turns the album-art stream into bytes. Method-level
+// filters keep event accessors (TypedEventHandler) and timeline/collector
+// surfaces out of the generated code.
+
+--filter
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionManagerStatics.RequestAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionManager.GetCurrentSession
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSession
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TryGetMediaPropertiesAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.GetPlaybackInfo
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TryPlayAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TryPauseAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TrySkipNextAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TrySkipPreviousAsync
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSession.TryTogglePlayPauseAsync
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionMediaProperties.Title
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionMediaProperties.Artist
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionMediaProperties.AlbumTitle
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionMediaProperties.Thumbnail
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackInfo
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionPlaybackInfo.PlaybackStatus
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionPlaybackInfo.Controls
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackControls
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionPlaybackControls.IsPreviousEnabled
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionPlaybackControls.IsPlayPauseToggleEnabled
+    Windows.Media.Control.IGlobalSystemMediaTransportControlsSessionPlaybackControls.IsNextEnabled
+    Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus
+    Windows.Storage.Streams.IRandomAccessStreamReference.OpenReadAsync
+    Windows.Storage.Streams.IRandomAccessStreamWithContentType
+    Windows.Storage.Streams.IRandomAccessStream
+    Windows.Storage.Streams.IInputStream
+    Windows.Storage.Streams.IRandomAccessStream.Size
+    Windows.Storage.Streams.IContentTypeProvider.ContentType
+    Windows.Storage.Streams.DataReader
+    Windows.Storage.Streams.IDataReader.LoadAsync
+    Windows.Storage.Streams.IDataReader.ReadBytes
+    Windows.Storage.Streams.IDataReaderFactory.CreateDataReader
+    Windows.Storage.Streams.IDataReaderStatics
