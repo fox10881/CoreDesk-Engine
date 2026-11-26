@@ -29,8 +29,8 @@
 
   .card {
     position: absolute; inset: 1vmin; overflow: hidden;
-    display: flex; align-items: center; justify-content: center; gap: 3vmin;
-    padding: 3vmin 4vmin 4.6vmin;
+    display: flex; align-items: center; justify-content: center; gap: 5vmin;
+    padding: 4vmin 5vmin 5.5vmin;
     border-radius: 2.4vmin;
     background: linear-gradient(160deg, var(--glass-top), var(--glass-bot));
     border: 1px solid var(--glass-edge); border-top-color: var(--glass-hi);
@@ -53,15 +53,15 @@
 
   /* album art — the ring glow breathes with `level` */
   .art {
-    position: relative; width: 17vmin; height: 17vmin; flex: none;
-    border-radius: 1.6vmin; overflow: hidden;
+    position: relative; width: 58vmin; height: 58vmin; flex: none;
+    border-radius: 3.2vmin; overflow: hidden;
     box-shadow: 0 0 0 1px var(--glass-edge), 0 0.6vmin 2vmin rgba(0,0,0,0.4);
     background: rgba(0,0,0,0.25);
   }
   .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .art .ph {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    font-size: 7vmin; color: var(--ink-dim);
+    font-size: 20vmin; color: var(--ink-dim);
   }
   .art-glow {
     position: absolute; inset: -30%; z-index: -1; border-radius: 50%;
@@ -70,21 +70,21 @@
   }
   .art-wrap { position: relative; flex: none; }
 
-  .meta { display: flex; flex-direction: column; gap: 0.9vmin; min-width: 0; }
+  .meta { display: flex; flex-direction: column; gap: 2.2vmin; min-width: 0; }
   .title {
-    font-size: 5.2vmin; font-weight: 600; letter-spacing: 0.01em;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vmin;
+    font-size: 13.5vmin; font-weight: 600; letter-spacing: 0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 95vmin;
   }
   .artist {
-    font-size: 3.8vmin; color: var(--ink-dim);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vmin;
+    font-size: 9.5vmin; color: var(--ink-dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 95vmin;
   }
   .idle .title { color: var(--ink-dim); }
 
-  .transport { display: flex; gap: 1.8vmin; margin-top: 1.4vmin; align-items: center; }
+  .transport { display: flex; gap: 3.4vmin; margin-top: 2.2vmin; align-items: center; }
   .btn {
     appearance: none; border: 1px solid transparent; cursor: pointer;
-    width: 6.4vmin; height: 6.4vmin; border-radius: 50%;
+    width: 14vmin; height: 14vmin; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
     background: rgba(255,255,255,0.07);
     transition: background .15s, transform .1s;
@@ -93,18 +93,18 @@
   .btn:hover { background: rgba(255,255,255,0.16); }
   .btn:active { transform: scale(0.92); }
   .btn:disabled { opacity: 0.35; pointer-events: none; }
-  .btn svg { width: 2.6vmin; height: 2.6vmin; fill: var(--ink); }
+  .btn svg { width: 6.5vmin; height: 6.5vmin; fill: var(--ink); }
   .btn.main {
-    width: 8vmin; height: 8vmin;
+    width: 19vmin; height: 19vmin;
     background: var(--accent);
     box-shadow: 0 0 2.4vmin var(--accent-glow);
   }
   .btn.main:hover { filter: brightness(1.12); }
-  .btn.main svg { width: 3.6vmin; height: 3.6vmin; fill: #fff; }
+  .btn.main svg { width: 8.5vmin; height: 8.5vmin; fill: #fff; }
 
   /* the audio strip — 24 accent-tinted bars riding the card's bottom edge */
   .viz {
-    position: absolute; left: 0; right: 0; bottom: 0; height: 2.4vmin;
+    position: absolute; left: 0; right: 0; bottom: 0; height: 3vmin;
     display: block; opacity: 0.9;
   }
 
@@ -185,7 +185,7 @@ function fit() {
   const d = window.devicePixelRatio || 1;
   const r = els.card.getBoundingClientRect();
   viz.width = Math.max(1, Math.round(r.width * d));
-  viz.height = Math.max(1, Math.round(r.height > 0 ? 2.4 * Math.min(innerWidth, innerHeight) / 100 * d : 24));
+  viz.height = Math.max(1, Math.round(r.height > 0 ? 3 * Math.min(innerWidth, innerHeight) / 100 * d : 24));
 }
 addEventListener('resize', fit); fit();
 
