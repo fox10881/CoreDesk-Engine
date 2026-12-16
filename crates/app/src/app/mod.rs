@@ -121,6 +121,9 @@ const TIMER_CLOCK_PROBE: usize = 69;
 const TIMER_VIZ_PROBE: usize = 70;
 /// Fast pointer-zone poll armed while `rollUp.autoFold` is enabled.
 const TIMER_AUTO_FOLD: usize = 71;
+/// `WM_APP_COMPAT` arrived while the App was borrowed: re-post it shortly. The observation
+/// itself stays in the worker's slot until consumed, so no state can be lost or reordered.
+const TIMER_COMPAT_RETRY: usize = 72;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
@@ -726,6 +729,12 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 app.on_rustyfiles_compat();
+                            } else {
+                                // Borrowed (modal loop inside a handler: menu, file dialog).
+                                // Without the retry the observation would strand in the slot
+                                // until the next state change — the very first scan typically
+                                // lands in the middle of startup work, exactly this case.
+                                window::set_timer(hwnd, TIMER_COMPAT_RETRY, 50);
                             }
                             Some(0)
                         }
@@ -943,6 +952,10 @@ impl App {
                                 TIMER_CMD_RETRY => {
                                     window::kill_timer(hwnd, TIMER_CMD_RETRY);
                                     window::post_message(hwnd, WM_APP_COMMAND, 0, 0);
+                                }
+                                TIMER_COMPAT_RETRY => {
+                                    window::kill_timer(hwnd, TIMER_COMPAT_RETRY);
+                                    window::post_message(hwnd, WM_APP_COMPAT, 0, 0);
                                 }
                                 TIMER_FRAME_RETRY => {
                                     window::kill_timer(hwnd, TIMER_FRAME_RETRY);
