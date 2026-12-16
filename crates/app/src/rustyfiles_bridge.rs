@@ -166,6 +166,10 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
             color_sync,
             live_wallpaper_transparent: settings.desktop_live_wallpaper.unwrap_or(false),
             live_wallpaper_owned: settings.live_wallpaper_owner,
+            catching_explorer: scan.installed
+                && scan.main_running
+                && settings.catch_explorer_windows == Some(true),
+            exe_path: scan.exe_path.clone(),
             error: sync.error,
         };
         if last.as_ref() != Some(&observation) {
@@ -606,6 +610,7 @@ mod tests {
             dock_pipe_name: pipe,
             directlook_pipe_name: String::new(),
             part_failures: Default::default(),
+            exe_path: None,
         };
 
         let outcome = synchronize(&scan, &config());
@@ -647,6 +652,7 @@ mod tests {
             dock_pipe_name: pipe.clone(),
             directlook_pipe_name: directlook_pipe.clone(),
             part_failures: Default::default(),
+            exe_path: None,
         };
 
         let outcome = synchronize(&scan, &config());
@@ -704,6 +710,7 @@ mod tests {
             dock_pipe_name: String::new(),
             directlook_pipe_name: String::new(),
             part_failures: Default::default(),
+            exe_path: None,
         };
         let mut cfg = config();
         cfg.video_wallpaper_active = false;
@@ -748,6 +755,7 @@ mod tests {
             dock_pipe_name: pipe.clone(),
             directlook_pipe_name: String::new(),
             part_failures: Default::default(),
+            exe_path: None,
         };
         let mut changed = config();
         changed.video_wallpaper_active = false;
@@ -810,6 +818,7 @@ mod tests {
             dock_pipe_name: String::new(),
             directlook_pipe_name: String::new(),
             part_failures: Default::default(),
+            exe_path: None,
         };
         let mut cfg = config();
         cfg.video_wallpaper_active = false;

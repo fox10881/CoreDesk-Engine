@@ -40,6 +40,10 @@ pub struct Scan {
     pub directlook_pipe_name: String,
     /// Parts the running dock itself reports as failed in `dock-parts.txt`.
     pub part_failures: BTreeSet<RustyfilesPart>,
+    /// The installed program, when it exists on disk. Opening a folder through this binary is
+    /// what rustyfiles itself does with a caught Explorer window, so it is the flicker-free
+    /// route while its catch is active.
+    pub exe_path: Option<PathBuf>,
 }
 
 /// rustyfiles' roaming configuration directory for the standard install. The environment
@@ -237,6 +241,24 @@ pub fn dock_running() -> bool {
     send_dock_command("ping", std::time::Duration::from_millis(500)).unwrap_or(false)
 }
 
+/// The program that owns the scanned configuration. A portable copy's data dir is `<root>\data`
+/// beside `<root>\current\rustyfiles.exe`; the installed copy is the Velopack layout under the
+/// local AppData. Matching the exe to the scanned config keeps a portable copy's folders from
+/// being opened by a different installed copy with different settings.
+fn exe_for_config(config: &Path) -> Option<PathBuf> {
+    if config
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("data"))
+        && let Some(root) = config.parent()
+    {
+        let exe = root.join("current").join("rustyfiles.exe");
+        if exe.is_file() && root.join(".portable").is_file() {
+            return Some(exe);
+        }
+    }
+    installed_exe_path().filter(|p| p.is_file())
+}
+
 fn scan_at(config: &Path, pipe_name: &str, directlook_pipe_name: &str, main_running: bool) -> Scan {
     let settings_path = config.join("settings.toml");
     let read = std::fs::read_to_string(&settings_path);
@@ -248,7 +270,7 @@ fn scan_at(config: &Path, pipe_name: &str, directlook_pipe_name: &str, main_runn
     } else {
         RustyfilesSettings::default()
     };
-    let installed_exe = installed_exe_path().is_some_and(|p| p.is_file());
+    let exe_path = exe_for_config(config);
     let dock_running = send_pipe_command(pipe_name, "ping", std::time::Duration::from_millis(500))
         .unwrap_or(false);
     // The dock removes this file on a graceful stop, but a crash can leave it behind. Like
@@ -264,7 +286,7 @@ fn scan_at(config: &Path, pipe_name: &str, directlook_pipe_name: &str, main_runn
         BTreeSet::new()
     };
     Scan {
-        installed: installed_exe || settings_present || dock_running,
+        installed: exe_path.is_some() || settings_present || dock_running,
         settings_path,
         settings_present,
         settings_read,
@@ -276,6 +298,7 @@ fn scan_at(config: &Path, pipe_name: &str, directlook_pipe_name: &str, main_runn
         dock_pipe_name: pipe_name.to_string(),
         directlook_pipe_name: directlook_pipe_name.to_string(),
         part_failures,
+        exe_path,
     }
 }
 

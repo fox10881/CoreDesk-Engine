@@ -543,6 +543,15 @@ pub struct RustyfilesObservation {
     pub color_sync: RustyfilesColorSync,
     pub live_wallpaper_transparent: bool,
     pub live_wallpaper_owned: bool,
+    /// The main file-manager process is up and its settings ask it to take over foreign
+    /// Explorer windows. Folders opened through rustyfiles' own binary then skip the
+    /// flash-and-close round trip the catch would otherwise put them through.
+    #[serde(default)]
+    pub catching_explorer: bool,
+    /// The binary behind the scanned configuration, for opening folders without the catch's
+    /// flash-and-close round trip.
+    #[serde(default)]
+    pub exe_path: Option<std::path::PathBuf>,
     pub error: Option<String>,
 }
 
