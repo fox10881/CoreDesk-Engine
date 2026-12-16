@@ -56,7 +56,13 @@ pub fn config_dir() -> Option<PathBuf> {
     if let Some(portable) = installed_exe_path().and_then(|exe| portable_data_dir_for(&exe)) {
         return Some(portable);
     }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("rustyfiles"))
+    // rustyfiles resolves this through `dirs::config_dir` (the RoamingAppData known folder),
+    // not the `%APPDATA%` environment variable. Matching it exactly matters beyond discovery:
+    // the settings-save mutex name is a hash of this path string, so a different spelling of
+    // the same folder would silently not be the same lock.
+    crate::shell::roaming_appdata()
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .map(|base| base.join("rustyfiles"))
 }
 
 /// `<root>\data` when `exe` is a real rustyfiles portable copy (`<root>\current\rustyfiles.exe`
@@ -78,7 +84,9 @@ fn portable_data_dir_for(exe: &Path) -> Option<PathBuf> {
 }
 
 pub fn local_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rustyfiles"))
+    crate::shell::local_appdata()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .map(|base| base.join("rustyfiles"))
 }
 
 pub fn settings_path() -> Option<PathBuf> {

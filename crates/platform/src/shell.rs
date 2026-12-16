@@ -13,6 +13,9 @@ const FOLDERID_PUBLIC_DESKTOP: GUID = GUID::from_u128(0xC4AA340D_F20F_4863_AFEF_
 const FOLDERID_DOCUMENTS: GUID = GUID::from_u128(0xFDD39AD0_238F_46AF_ADB4_6C85480369C7);
 const FOLDERID_DOWNLOADS: GUID = GUID::from_u128(0x374DE290_123F_4565_9164_39C4925E467B);
 const FOLDERID_PICTURES: GUID = GUID::from_u128(0x33E28130_4E1E_4676_835A_98395C3BC3BB);
+// FOLDERID_RoamingAppData / FOLDERID_LocalAppData (KnownFolders.h).
+const FOLDERID_ROAMING_APPDATA: GUID = GUID::from_u128(0x3EB685DB_65F9_4CF6_A03A_E3EF65729F3D);
+const FOLDERID_LOCAL_APPDATA: GUID = GUID::from_u128(0xF1B32785_6FBA_4FCF_9D55_7B8E7F157091);
 
 fn take_string(pwstr: PWSTR) -> String {
     if pwstr.is_null() {
@@ -56,6 +59,17 @@ pub fn user_downloads() -> Option<PathBuf> {
 /// The user's Pictures folder (may be redirected, e.g. OneDrive).
 pub fn user_pictures() -> Option<PathBuf> {
     known_folder(&FOLDERID_PICTURES)
+}
+
+/// The user's Roaming AppData folder — the exact path `dirs::config_dir` reports, which is
+/// what programs hashing their settings location (rather than reading `%APPDATA%`) use.
+pub fn roaming_appdata() -> Option<PathBuf> {
+    known_folder(&FOLDERID_ROAMING_APPDATA)
+}
+
+/// The user's Local AppData folder — the exact path `dirs::data_local_dir` reports.
+pub fn local_appdata() -> Option<PathBuf> {
+    known_folder(&FOLDERID_LOCAL_APPDATA)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
