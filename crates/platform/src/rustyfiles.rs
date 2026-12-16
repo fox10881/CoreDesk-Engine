@@ -39,13 +39,35 @@ pub struct Scan {
 /// override is for isolated CoreDesk integration tests, matching rustyfiles' own portable-test
 /// variable without confusing the two names.
 pub fn config_dir() -> Option<PathBuf> {
-    if let Some(shared_test) = std::env::var_os("RUSTYFILES_CONFIG_DIR") {
+    if let Some(shared_test) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(shared_test));
     }
-    if let Some(test) = std::env::var_os("COREDESK_RUSTYFILES_CONFIG_DIR") {
+    if let Some(test) = std::env::var_os("COREDESK_RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty())
+    {
         return Some(PathBuf::from(test));
     }
+    if let Some(portable) = installed_exe_path().and_then(|exe| portable_data_dir_for(&exe)) {
+        return Some(portable);
+    }
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("rustyfiles"))
+}
+
+/// `<root>\data` when `exe` is a real rustyfiles portable copy (`<root>\current\rustyfiles.exe`
+/// beside `<root>\.portable`), the exact Velopack layout rustyfiles itself recognizes.
+fn portable_data_dir_for(exe: &Path) -> Option<PathBuf> {
+    if !exe.is_file() {
+        return None;
+    }
+    let current = exe.parent()?;
+    if !current
+        .file_name()?
+        .to_string_lossy()
+        .eq_ignore_ascii_case("current")
+    {
+        return None;
+    }
+    let root = current.parent()?;
+    root.join(".portable").is_file().then(|| root.join("data"))
 }
 
 pub fn local_dir() -> Option<PathBuf> {
@@ -93,24 +115,33 @@ fn current_session() -> u32 {
     }
 }
 
+/// The config-dir component of rustyfiles' instance group. Unlike `config_dir`, the CoreDesk-only
+/// test override deliberately does not count here: it tells CoreDesk where to look, but it is not
+/// the variable a real rustyfiles process used when choosing its pipe name.
+fn pipe_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("RUSTYFILES_CONFIG_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    installed_exe_path().and_then(|exe| portable_data_dir_for(&exe))
+}
+
+fn pipe_name_for(user: &str, config: Option<&Path>, session: u32) -> String {
+    let mut name = format!(r"\\.\pipe\rustyfiles-dock-{user}");
+    if let Some(config) = config {
+        name.push_str(&format!("-{:08x}", instance_config_tag(config)));
+    }
+    if session > 1 {
+        name.push_str(&format!("-s{session}"));
+    }
+    name
+}
+
 /// Dock command pipe name for this user/config/session. rustyfiles deliberately does not
 /// authenticate this pipe beyond the user's own session; CoreDesk only sends the documented
 /// `ping`/`reload` commands and never uses it as a trusted channel.
 pub fn dock_pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
-    let mut name = format!(r"\\.\pipe\rustyfiles-dock-{user}");
-    if let Some(config) = config_dir()
-        && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some()
-    {
-        // A custom config in this process normally means an isolated integration test. The
-        // standard install has no suffix.
-        name.push_str(&format!("-{:08x}", instance_config_tag(&config)));
-    }
-    let session = current_session();
-    if session > 1 {
-        name.push_str(&format!("-s{session}"));
-    }
-    name
+    pipe_name_for(&user, pipe_config_dir().as_deref(), current_session())
 }
 
 fn write_pipe_once(name: &str, command: &str) -> std::io::Result<()> {
@@ -298,6 +329,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn dock_pipe_naming_matches_rustyfiles_session_contract() {
+        assert_eq!(
+            pipe_name_for("user", None, 1),
+            r"\\.\pipe\rustyfiles-dock-user"
+        );
+        assert_eq!(
+            pipe_name_for("user", None, 0),
+            r"\\.\pipe\rustyfiles-dock-user",
+            "session 0 keeps the legacy name so older rustyfiles copies still reach the dock"
+        );
+        assert_eq!(
+            pipe_name_for("user", None, 2),
+            r"\\.\pipe\rustyfiles-dock-user-s2"
+        );
+        assert_eq!(
+            pipe_name_for("user", Some(Path::new(r"c:\test")), 1),
+            r"\\.\pipe\rustyfiles-dock-user-4ac83bfb"
+        );
+        assert_eq!(
+            pipe_name_for("user", Some(Path::new(r"c:\test")), 3),
+            r"\\.\pipe\rustyfiles-dock-user-4ac83bfb-s3"
+        );
+    }
+
+    #[test]
+    fn portable_data_dir_follows_rustyfiles_velopack_layout() {
+        let dir = temp_dir("portable");
+        let root = dir.join("copy");
+        let current = root.join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let exe = current.join("rustyfiles.exe");
+        assert_eq!(portable_data_dir_for(&exe), None);
+        std::fs::write(&exe, "exe").unwrap();
+        assert_eq!(portable_data_dir_for(&exe), None);
+        std::fs::write(root.join(".portable"), "").unwrap();
+        assert_eq!(portable_data_dir_for(&exe), Some(root.join("data")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
