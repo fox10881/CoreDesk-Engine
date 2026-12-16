@@ -353,7 +353,14 @@ fn canonical_string(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            c if c.is_control() => {
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    out.push_str(&format!("\\u{code:04X}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08X}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -611,6 +618,19 @@ mod tests {
         assert_eq!(
             live_wallpaper_action(true, false, false),
             LiveWallpaperAction::Nothing
+        );
+    }
+
+    #[test]
+    fn toml_editor_escapes_control_characters_in_valid_toml() {
+        let edited = set_top_level_string("", "theme_folder", "bad\u{1}\u{1f600}");
+        assert!(
+            edited.contains("theme_folder = \"bad\\u0001\u{1f600}\""),
+            "{edited}"
+        );
+        assert!(
+            !edited.contains("\\u{"),
+            "Rust escape syntax is not valid TOML: {edited}"
         );
     }
 
