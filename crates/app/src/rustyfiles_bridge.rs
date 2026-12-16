@@ -146,36 +146,49 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
         }
 
         wait = POLL_INTERVAL;
-        let scan = coredesk_platform::rustyfiles::scan();
-        let sync = synchronize(&scan, &config);
-        let settings = sync.settings.as_ref().unwrap_or(&scan.settings);
-        let conflicts = rustyfiles::desired_conflicts_with_failures(
-            settings,
-            scan.dock_running,
-            &scan.part_failures,
-        )
-        .into_iter()
-        .collect();
-        let color_sync = sync.color_sync;
-        let observation = RustyfilesObservation {
-            installed: scan.installed,
-            settings_present: scan.settings_present,
-            settings_read: scan.settings_read,
-            dock_running: scan.dock_running,
-            conflicts,
-            color_sync,
-            live_wallpaper_transparent: settings.desktop_live_wallpaper.unwrap_or(false),
-            live_wallpaper_owned: settings.live_wallpaper_owner,
-            catching_explorer: scan.installed
-                && scan.main_running
-                && settings.catch_explorer_windows == Some(true),
-            exe_path: scan.exe_path.clone(),
-            error: sync.error,
-        };
-        if last.as_ref() != Some(&observation) {
-            publish(control_hwnd, observation.clone());
-            last = Some(observation);
+        // A panic here must not kill the worker: a silently dead bridge means the coexistence
+        // freezes in whatever state it was, with no sign for the user. The poll cadence keeps
+        // a one-off fault (a malformed settings file, a transient pipe state) from becoming
+        // the end of the integration, and the log keeps a repeating one visible.
+        let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            poll_once(control_hwnd, &config, &mut last);
+        }));
+        if round.is_err() {
+            tracing::error!("rustyfiles bridge poll panicked; continuing");
         }
+    }
+}
+
+fn poll_once(control_hwnd: isize, config: &BridgeConfig, last: &mut Option<RustyfilesObservation>) {
+    let scan = coredesk_platform::rustyfiles::scan();
+    let sync = synchronize(&scan, config);
+    let settings = sync.settings.as_ref().unwrap_or(&scan.settings);
+    let conflicts = rustyfiles::desired_conflicts_with_failures(
+        settings,
+        scan.dock_running,
+        &scan.part_failures,
+    )
+    .into_iter()
+    .collect();
+    let color_sync = sync.color_sync;
+    let observation = RustyfilesObservation {
+        installed: scan.installed,
+        settings_present: scan.settings_present,
+        settings_read: scan.settings_read,
+        dock_running: scan.dock_running,
+        conflicts,
+        color_sync,
+        live_wallpaper_transparent: settings.desktop_live_wallpaper.unwrap_or(false),
+        live_wallpaper_owned: settings.live_wallpaper_owner,
+        catching_explorer: scan.installed
+            && scan.main_running
+            && settings.catch_explorer_windows == Some(true),
+        exe_path: scan.exe_path.clone(),
+        error: sync.error,
+    };
+    if last.as_ref() != Some(&observation) {
+        publish(control_hwnd, observation.clone());
+        *last = Some(observation);
     }
 }
 
