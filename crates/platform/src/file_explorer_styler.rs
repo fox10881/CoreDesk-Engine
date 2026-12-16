@@ -385,7 +385,7 @@ fn cabinet_windows() -> Vec<crate::bindings::HWND> {
             // A hidden frame is transient: either it is being closed, or a catch-style file
             // manager (rustyfiles) hid it the moment it appeared and will close it once its
             // contents are read. Styling it would inject into a dying window.
-            if unsafe { IsWindowVisible(hwnd) }.0 == 0 {
+            if unsafe { crate::bindings::IsWindowVisible(hwnd) }.0 == 0 {
                 return;
             }
             let worker = widestr("WorkerW");
