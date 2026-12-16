@@ -126,11 +126,20 @@ pub fn parse_settings(text: &str) -> RustyfilesSettings {
         match key {
             "dock_enabled" => out.dock_enabled = bool_value(value).unwrap_or(false),
             "dock_one_switch" => out.dock_one_switch = bool_value(value),
-            "shell_desktop_cover" => out.shell_desktop_cover = bool_value(value),
-            "shell_hide_taskbar" => out.shell_hide_taskbar = bool_value(value),
-            "shell_win_key" => out.shell_win_key = bool_value(value),
-            "shell_own_switcher" => out.shell_own_switcher = bool_value(value),
-            "shell_tray_host" => out.shell_tray_host = bool_value(value),
+            // rustyfiles' lenient reader treats an invalid value for one of these safety-critical
+            // part switches as an explicit false: a typo must never install a keyboard hook or hide
+            // the taskbar. Presence therefore matters here, unlike the ordinary optional keys.
+            "shell_desktop_cover" => {
+                out.shell_desktop_cover = Some(bool_value(value).unwrap_or(false))
+            }
+            "shell_hide_taskbar" => {
+                out.shell_hide_taskbar = Some(bool_value(value).unwrap_or(false))
+            }
+            "shell_win_key" => out.shell_win_key = Some(bool_value(value).unwrap_or(false)),
+            "shell_own_switcher" => {
+                out.shell_own_switcher = Some(bool_value(value).unwrap_or(false))
+            }
+            "shell_tray_host" => out.shell_tray_host = Some(bool_value(value).unwrap_or(false)),
             "dock_own_start" => out.dock_own_start = bool_value(value),
             "dock_own_control_centre" => out.dock_own_control_centre = bool_value(value),
             "dock_own_notifications" => out.dock_own_notifications = bool_value(value),
@@ -434,6 +443,19 @@ mod tests {
             parsed.shell_desktop_cover, None,
             "table keys are not top-level settings"
         );
+    }
+
+    #[test]
+    fn invalid_shell_part_values_hold_that_part_off_like_rustyfiles() {
+        let parsed = parse_settings(
+            "dock_enabled = true\ndock_one_switch = true\nshell_hide_taskbar = \"yes\"\n",
+        );
+        assert_eq!(
+            parsed.shell_hide_taskbar,
+            Some(false),
+            "rustyfiles' lenient settings reader turns an invalid part value into false"
+        );
+        assert!(!parsed.part_runs(RustyfilesPart::Taskbar));
     }
 
     #[test]
