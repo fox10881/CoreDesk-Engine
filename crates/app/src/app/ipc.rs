@@ -1251,7 +1251,48 @@ impl App {
             }
             .to_string(),
             desktop_icons_hidden: coredesk_platform::shell_icons::desktop_icons_hidden(),
+            rustyfiles: self.rustyfiles_status_dto(),
         }
+    }
+
+    fn rustyfiles_status_dto(&self) -> Option<coredesk_ipc::RustyfilesStatusDto> {
+        use coredesk_core::rustyfiles::{RustyfilesColorState, RustyfilesConflict};
+        fn conflict_name(conflict: &RustyfilesConflict) -> &'static str {
+            match conflict {
+                RustyfilesConflict::Desktop => "desktop",
+                RustyfilesConflict::Taskbar => "taskbar",
+                RustyfilesConflict::StartMenu => "startMenu",
+                RustyfilesConflict::NotificationCenter => "notificationCenter",
+            }
+        }
+        let observation = self.rustyfiles.observation.as_ref()?;
+        Some(coredesk_ipc::RustyfilesStatusDto {
+            installed: observation.installed,
+            dock_running: observation.dock_running,
+            conflicts: observation
+                .conflicts
+                .iter()
+                .map(conflict_name)
+                .map(str::to_string)
+                .collect(),
+            yielded: self
+                .rustyfiles
+                .yielded
+                .iter()
+                .map(conflict_name)
+                .map(str::to_string)
+                .collect(),
+            color_sync: match observation.color_sync.state {
+                RustyfilesColorState::Disabled => "disabled",
+                RustyfilesColorState::NoEffect => "noEffect",
+                RustyfilesColorState::Active => "active",
+                RustyfilesColorState::UserOverride => "userOverride",
+                RustyfilesColorState::Error => "error",
+            }
+            .to_string(),
+            restart_required: observation.color_sync.restart_required,
+            catching_explorer: observation.catching_explorer,
+        })
     }
 
     fn monitor_dtos(&self) -> Vec<MonitorDto> {

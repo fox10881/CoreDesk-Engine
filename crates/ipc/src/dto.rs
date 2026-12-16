@@ -81,6 +81,32 @@ pub struct StatusDto {
     /// `light` | `dark`.
     pub theme_mode: String,
     pub desktop_icons_hidden: bool,
+    /// rustyfiles coexistence summary; absent while the first scan has not finished or in
+    /// builds predating the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rustyfiles: Option<RustyfilesStatusDto>,
+}
+
+/// The rustyfiles coexistence state in plain strings so the wire schema stays stable when the
+/// core enums grow variants.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RustyfilesStatusDto {
+    pub installed: bool,
+    pub dock_running: bool,
+    /// Shell surfaces rustyfiles currently owns: `desktop` / `taskbar` / `startMenu` /
+    /// `notificationCenter`.
+    pub conflicts: Vec<String>,
+    /// CoreDesk features paused because of them (same vocabulary as `conflicts`).
+    pub yielded: Vec<String>,
+    /// `disabled` | `noEffect` | `active` | `userOverride` | `error`.
+    pub color_sync: String,
+    /// The main file manager cannot reload themes live: a restart is needed for full effect.
+    pub restart_required: bool,
+    /// rustyfiles takes over foreign Explorer windows; CoreDesk opens folders through it
+    /// directly instead of flashing an Explorer window that gets caught.
+    pub catching_explorer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
