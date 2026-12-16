@@ -527,6 +527,12 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         <select id="notificationCenterStyleSel" data-bind="notificationCenterStyle" data-str></select></div>
       <div class="card" id="feEffectCard"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">资源管理器背景效果</div><div class="s">ExplorerBlurMica 模糊、亚克力与云母 — 在专属窗口中实时预览并自定义</div></div></div>
         <div class="actions"><button id="feGlassAdvanced">高级设置</button></div></div>
+      <h3>rustyfiles 协同</h3>
+      <div class="group">
+        <div class="card"><div class="l"><span class="ic">&#xE8F1;</span><div><div class="t">允许 rustyfiles 接管冲突区域</div><div class="s">当 rustyfiles Dock 管理桌面、任务栏、开始菜单或通知入口时，CoreDesk 只暂停对应功能，并在 rustyfiles 退出后自动恢复</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesIntegration"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">用资源管理器颜色为 rustyfiles 着色</div><div class="s">把资源管理器背景效果的浅色和深色写入 rustyfiles 的 CoreDesk 主题；关闭后恢复 rustyfiles 之前选择的主题</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesColorSync"></div></div>
+        <div class="card child" id="rustyfilesStatusCard"><div class="l"><span class="ic">&#xE946;</span><div><div class="t">rustyfiles 状态</div><div class="s" id="rustyfilesStatus">正在检测 rustyfiles…</div></div></div></div>
+      </div>
       <div class="card"><div class="l"><span class="ic">&#xE777;</span><div><div class="t">刷新外观</div><div class="s">重启资源管理器以获得全新状态 — 视觉效果与视频壁纸会自动恢复</div></div></div>
         <div class="actions"><button id="restartExplorer">刷新</button></div></div>
       <h3>行为</h3>
@@ -1032,6 +1038,41 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+  }
+
+  // rustyfiles coexistence: the backend owns the facts; this row only renders the latest
+  // observation. Conflict names reuse the affected settings labels so the user can connect
+  // a pause with the exact feature above it.
+  function renderRustyfiles(m) {
+    const el = document.getElementById('rustyfilesStatus');
+    if (!el) return;
+    const r = m.rustyfiles || {};
+    const parts = [];
+    if (r.scanning) {
+      parts.push(t("正在检测 rustyfiles…"));
+    } else if (!r.installed) {
+      parts.push(t("未检测到 rustyfiles；安装后会自动协调。"));
+    } else if (!r.dockRunning) {
+      parts.push(t("rustyfiles 已安装；Dock 未运行，没有外壳冲突。"));
+    } else {
+      const names = (r.yielded || []).map(id => ({
+        desktop: t("栅栏和桌面效果"),
+        taskbar: t("任务栏样式"),
+        startMenu: t("开始菜单样式"),
+        notificationCenter: t("通知中心样式"),
+      })[id]).filter(Boolean);
+      if (names.length) parts.push(tf("rustyfiles Dock 正在运行；CoreDesk 已暂停：{0}。", names.join(' / ')));
+      else parts.push(t("rustyfiles Dock 正在运行；当前没有外壳冲突。"));
+    }
+    const cs = r.colorSync || {};
+    if (cs.state === 'active') parts.push(t("颜色同步已启用。"));
+    else if (cs.state === 'noEffect') parts.push(t("颜色同步已开启，正在等待资源管理器背景效果。"));
+    else if (cs.state === 'userOverride') parts.push(t("rustyfiles 正在使用你选择的其他主题；CoreDesk 不会覆盖它。"));
+    else if (cs.state === 'error') parts.push(tf("颜色同步出错：{0}", cs.error || '—'));
+    if (cs.restartRequired) parts.push(t("rustyfiles 可能需要重新启动才能完全应用主题。"));
+    if (r.liveWallpaperOwned && r.liveWallpaperTransparent) parts.push(t("视频壁纸正通过 rustyfiles 动态壁纸兼容层显示。"));
+    if (r.error && cs.state !== 'error') parts.push(tf("同步问题：{0}", r.error));
+    el.textContent = parts.join(' ');
   }
 
   // File Explorer glass (ExplorerBlurMica): the effect select is a plain
@@ -2089,6 +2130,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       renderStartMenuStyles(m);
       renderTaskbarStyles(m);
       renderNotificationCenterStyles(m);
+      renderRustyfiles(m);
       renderClockStyles();
       renderVisualizerStyles();
       renderTaskbarWidgetStyles();
