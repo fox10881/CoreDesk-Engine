@@ -426,6 +426,82 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::HANDLE;
+
+    windows_core::link!("kernel32.dll" "system" fn CreateNamedPipeW(lpname: windows_core::PCWSTR, dwopenmode: u32, dwpipemode: u32, nmaxinstances: u32, noutbuffersize: u32, ninbuffersize: u32, ndefaulttimeout: u32, lpsecurityattributes: *const core::ffi::c_void) -> HANDLE);
+    windows_core::link!("kernel32.dll" "system" fn ConnectNamedPipe(hnamedpipe: HANDLE, lpoverlapped: *const core::ffi::c_void) -> windows_core::BOOL);
+
+    /// A one-client byte pipe shaped like rustyfiles' dock server. It records exactly what the
+    /// client wrote, including the immediate close that follows a one-way `reload` command.
+    fn pipe_message_server(
+        name: &str,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<Vec<u8>>,
+    ) {
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
+
+        const PIPE_ACCESS_INBOUND: u32 = 1;
+        const PIPE_TYPE_BYTE: u32 = 0;
+        const PIPE_READMODE_BYTE: u32 = 0;
+        const PIPE_WAIT: u32 = 0;
+        const PIPE_REJECT_REMOTE_CLIENTS: u32 = 8;
+        const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+        let name = name.to_string();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let wide = coredesk_platform::wide::to_wide(&name);
+            // SAFETY: `wide` is NUL-terminated and lives for the call; the resulting handle is
+            // moved into an owned File below and closed exactly once.
+            let raw = unsafe {
+                CreateNamedPipeW(
+                    windows_core::PCWSTR(wide.as_ptr()),
+                    PIPE_ACCESS_INBOUND,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    0,
+                    64 * 1024,
+                    0,
+                    core::ptr::null(),
+                )
+            };
+            if raw.0.is_null() || raw.0 == (-1isize) as *mut core::ffi::c_void {
+                ready_tx.send(false).unwrap();
+                return;
+            }
+            ready_tx.send(true).unwrap();
+            // SAFETY: `raw` is our pipe instance. The result is ignored deliberately, matching
+            // rustyfiles: a fast client may already be closing while its bytes remain readable.
+            unsafe {
+                let _ = ConnectNamedPipe(raw, core::ptr::null());
+            }
+            // SAFETY: ownership of `raw` moves into the File.
+            let mut connection = unsafe { std::fs::File::from_raw_handle(raw.0 as _) };
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                match connection.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                }
+            }
+            tx.send(bytes).unwrap();
+        });
+        assert!(ready_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        (server, rx)
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "coredesk-rustyfiles-bridge-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     fn config() -> BridgeConfig {
         BridgeConfig {
@@ -435,6 +511,59 @@ mod tests {
             video_wallpaper_active: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn synchronization_writes_isolated_files_and_reloads_the_scans_pipe() {
+        let dir = temp_dir("synchronize");
+        let pipe = format!(
+            r"\\.\pipe\coredesk-rustyfiles-bridge-test-{}-reload",
+            std::process::id()
+        );
+        let (server, messages) = pipe_message_server(&pipe);
+        let original = "theme_folder = \"Mine\"\ndock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\ndesktop_live_wallpaper = false\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path: settings_path.clone(),
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: true,
+            dock_pipe_name: pipe.clone(),
+            part_failures: Default::default(),
+        };
+
+        let outcome = synchronize(&scan, &config());
+        assert!(outcome.settings_changed, "the first negotiation writes");
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(!outcome.color_sync.restart_required);
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"reload\n"
+        );
+        server.join().unwrap();
+
+        let settings = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(settings.contains("theme_folder = \"CoreDesk\""));
+        assert!(settings.contains("_coredesk_theme_owner = \"1\""));
+        assert!(settings.contains("_coredesk_previous_theme_folder = \"Mine\""));
+        assert!(settings.contains("desktop_live_wallpaper = true"));
+        assert!(settings.contains("_coredesk_live_wallpaper_owner = \"1\""));
+        assert!(
+            dir.join("themes")
+                .join("CoreDesk")
+                .join("theme.toml")
+                .is_file()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.toml.coredesk-backup")).unwrap(),
+            original
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
