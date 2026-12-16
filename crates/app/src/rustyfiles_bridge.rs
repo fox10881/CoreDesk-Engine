@@ -146,9 +146,13 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
         let scan = coredesk_platform::rustyfiles::scan();
         let sync = synchronize(&scan, &config);
         let settings = sync.settings.as_ref().unwrap_or(&scan.settings);
-        let conflicts = rustyfiles::desired_conflicts(settings, scan.dock_running)
-            .into_iter()
-            .collect();
+        let conflicts = rustyfiles::desired_conflicts_with_failures(
+            settings,
+            scan.dock_running,
+            &scan.part_failures,
+        )
+        .into_iter()
+        .collect();
         let mut color_sync = sync.color_sync;
         if color_sync.theme_path.is_none() {
             color_sync.theme_path = Some(
@@ -324,7 +328,10 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
         let desktop_cover_active = scan.dock_running
             && scan
                 .settings
-                .part_runs(rustyfiles::RustyfilesPart::DesktopCover);
+                .part_runs(rustyfiles::RustyfilesPart::DesktopCover)
+            && !scan
+                .part_failures
+                .contains(&rustyfiles::RustyfilesPart::DesktopCover);
         let Some(_lock) = coredesk_platform::rustyfiles::lock_settings(&scan.settings_path, 1000)
         else {
             if theme_written && scan.dock_running {

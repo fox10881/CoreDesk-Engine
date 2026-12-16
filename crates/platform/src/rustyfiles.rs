@@ -7,7 +7,8 @@
 
 use crate::bindings::{CloseHandle, CreateMutexW, HANDLE, WaitForSingleObject};
 use crate::wide::to_wide;
-use coredesk_core::rustyfiles::RustyfilesSettings;
+use coredesk_core::rustyfiles::{RustyfilesPart, RustyfilesSettings};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,8 @@ pub struct Scan {
     pub settings: RustyfilesSettings,
     pub themes_dir: PathBuf,
     pub dock_running: bool,
+    /// Parts the running dock itself reports as failed in `dock-parts.txt`.
+    pub part_failures: BTreeSet<RustyfilesPart>,
 }
 
 /// rustyfiles' roaming configuration directory for the standard install. The environment
@@ -156,6 +159,18 @@ pub fn scan() -> Scan {
     let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
     let installed_exe = installed_exe_path().is_some_and(|p| p.is_file());
     let dock_running = dock_running();
+    // The dock removes this file on a graceful stop, but a crash can leave it behind. Like
+    // rustyfiles' own Dock page, trust it only while the dock pipe answers.
+    let part_failures = if dock_running {
+        settings_path
+            .parent()
+            .map(|dir| dir.join("dock-parts.txt"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| coredesk_core::rustyfiles::parse_part_failures(&text))
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     Scan {
         installed: installed_exe || settings_present || dock_running,
         settings_path,
@@ -165,6 +180,7 @@ pub fn scan() -> Scan {
         settings,
         themes_dir: config.join("themes"),
         dock_running,
+        part_failures,
     }
 }
 

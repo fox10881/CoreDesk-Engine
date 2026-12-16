@@ -183,27 +183,72 @@ impl RustyfilesSettings {
     }
 }
 
+/// Parses `dock-parts.txt`, the dock process's runtime fault report. The file exists only to
+/// report parts that should run but could not start, so a future unknown reason still means the
+/// known part is not owning its shell surface.
+pub fn parse_part_failures(text: &str) -> BTreeSet<RustyfilesPart> {
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let Some(token) = words.next() else {
+            continue;
+        };
+        if words.next().is_none() {
+            continue;
+        }
+        let part = match token {
+            "desktop" => Some(RustyfilesPart::DesktopCover),
+            "taskbar" => Some(RustyfilesPart::Taskbar),
+            "winkey" => Some(RustyfilesPart::WinKey),
+            "switcher" => Some(RustyfilesPart::Switcher),
+            "tray" => Some(RustyfilesPart::TrayHost),
+            _ => None,
+        };
+        if let Some(part) = part {
+            out.insert(part);
+        }
+    }
+    out
+}
+
 /// Computes which CoreDesk surfaces should yield. `dock_running` is runtime truth: settings
 /// alone do not mean the parts are on screen yet, and a stopping dock should end the yield.
 pub fn desired_conflicts(
     settings: &RustyfilesSettings,
     dock_running: bool,
 ) -> BTreeSet<RustyfilesConflict> {
+    desired_conflicts_with_failures(settings, dock_running, &BTreeSet::new())
+}
+
+/// [`desired_conflicts`] with the dock's own part-failure report applied. A part that failed to
+/// start never took custody, so pausing CoreDesk then would hand the user a dead zone instead of
+/// coexistence.
+pub fn desired_conflicts_with_failures(
+    settings: &RustyfilesSettings,
+    dock_running: bool,
+    failures: &BTreeSet<RustyfilesPart>,
+) -> BTreeSet<RustyfilesConflict> {
     let mut out = BTreeSet::new();
     if !dock_running {
         return out;
     }
-    if settings.part_runs(RustyfilesPart::DesktopCover) {
+    if settings.part_runs(RustyfilesPart::DesktopCover)
+        && !failures.contains(&RustyfilesPart::DesktopCover)
+    {
         out.insert(RustyfilesConflict::Desktop);
     }
-    if settings.part_runs(RustyfilesPart::Taskbar) {
+    if settings.part_runs(RustyfilesPart::Taskbar) && !failures.contains(&RustyfilesPart::Taskbar) {
         out.insert(RustyfilesConflict::Taskbar);
     }
-    if settings.part_runs(RustyfilesPart::WinKey) && settings.dock_own_start.unwrap_or(true) {
+    if settings.part_runs(RustyfilesPart::WinKey)
+        && !failures.contains(&RustyfilesPart::WinKey)
+        && settings.dock_own_start.unwrap_or(true)
+    {
         out.insert(RustyfilesConflict::StartMenu);
     }
-    if settings.dock_own_notifications.unwrap_or(true)
-        || settings.dock_own_control_centre.unwrap_or(true)
+    if settings.dock_enabled
+        && (settings.dock_own_notifications.unwrap_or(true)
+            || settings.dock_own_control_centre.unwrap_or(true))
     {
         out.insert(RustyfilesConflict::NotificationCenter);
     }
@@ -442,6 +487,37 @@ mod tests {
         assert_eq!(
             parsed.shell_desktop_cover, None,
             "table keys are not top-level settings"
+        );
+    }
+
+    #[test]
+    fn dock_part_status_marks_failed_parts_not_runtime_ownership() {
+        let failures = parse_part_failures(
+            "desktop not-started\ntaskbar guard-missing\nwinkey hook-refused\nfuture future-reason\n",
+        );
+        assert!(failures.contains(&RustyfilesPart::DesktopCover));
+        assert!(failures.contains(&RustyfilesPart::Taskbar));
+        assert!(failures.contains(&RustyfilesPart::WinKey));
+        assert!(!failures.contains(&RustyfilesPart::TrayHost));
+
+        let settings = parse_settings(
+            "dock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\n\
+             shell_hide_taskbar = true\nshell_win_key = true\ndock_own_start = true\n",
+        );
+        let conflicts = desired_conflicts_with_failures(&settings, true, &failures);
+        assert!(!conflicts.contains(&RustyfilesConflict::Desktop));
+        assert!(!conflicts.contains(&RustyfilesConflict::Taskbar));
+        assert!(!conflicts.contains(&RustyfilesConflict::StartMenu));
+    }
+
+    #[test]
+    fn a_stopping_or_disabled_dock_owns_no_shell_surface() {
+        let settings = parse_settings(
+            "dock_enabled = false\ndock_one_switch = true\ndock_own_notifications = true\n",
+        );
+        assert!(
+            desired_conflicts(&settings, true).is_empty(),
+            "the pipe can outlive the settings switch for a moment; the file is the switch"
         );
     }
 
