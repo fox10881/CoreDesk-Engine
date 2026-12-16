@@ -151,13 +151,18 @@ fn write_pipe_once(name: &str, command: &str) -> std::io::Result<()> {
     pipe.flush()
 }
 
-/// Sends one newline command to the dock pipe, briefly waiting out `ERROR_PIPE_BUSY` just as
-/// rustyfiles' own client helper does. `Ok(false)` means no pipe exists.
-pub fn send_dock_command(command: &str, timeout: std::time::Duration) -> std::io::Result<bool> {
-    let name = dock_pipe_name();
+/// Sends one newline command to an explicit rustyfiles pipe, briefly waiting out
+/// `ERROR_PIPE_BUSY` just as rustyfiles' own client helper does. `Ok(false)` means no pipe
+/// exists. Tests use this directly with an isolated pipe name; production callers should use
+/// [`send_dock_command`].
+pub fn send_pipe_command(
+    name: &str,
+    command: &str,
+    timeout: std::time::Duration,
+) -> std::io::Result<bool> {
     let started = std::time::Instant::now();
     loop {
-        match write_pipe_once(&name, command) {
+        match write_pipe_once(name, command) {
             Ok(()) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
@@ -172,12 +177,17 @@ pub fn send_dock_command(command: &str, timeout: std::time::Duration) -> std::io
     }
 }
 
+/// Sends one newline command to the dock pipe. `Ok(false)` means no pipe exists.
+pub fn send_dock_command(command: &str, timeout: std::time::Duration) -> std::io::Result<bool> {
+    send_pipe_command(&dock_pipe_name(), command, timeout)
+}
+
 pub fn dock_running() -> bool {
     send_dock_command("ping", std::time::Duration::from_millis(500)).unwrap_or(false)
 }
 
-pub fn scan() -> Scan {
-    let settings_path = settings_path().unwrap_or_else(|| PathBuf::from("settings.toml"));
+fn scan_at(config: &Path, pipe_name: &str) -> Scan {
+    let settings_path = config.join("settings.toml");
     let read = std::fs::read_to_string(&settings_path);
     let settings_present = settings_path.is_file();
     let settings_read = read.is_ok();
@@ -187,9 +197,9 @@ pub fn scan() -> Scan {
     } else {
         RustyfilesSettings::default()
     };
-    let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
     let installed_exe = installed_exe_path().is_some_and(|p| p.is_file());
-    let dock_running = dock_running();
+    let dock_running = send_pipe_command(pipe_name, "ping", std::time::Duration::from_millis(500))
+        .unwrap_or(false);
     // The dock removes this file on a graceful stop, but a crash can leave it behind. Like
     // rustyfiles' own Dock page, trust it only while the dock pipe answers.
     let part_failures = if dock_running {
@@ -213,6 +223,11 @@ pub fn scan() -> Scan {
         dock_running,
         part_failures,
     }
+}
+
+pub fn scan() -> Scan {
+    let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
+    scan_at(&config, &dock_pipe_name())
 }
 
 /// Atomically replaces a small text file by writing a sibling temporary file and renaming it.
@@ -321,6 +336,74 @@ pub fn theme_file_path(themes_dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// A one-client byte pipe server shaped like rustyfiles' own: even a client that writes and
+    /// closes immediately is still read. `PipeListener` is CoreDesk's stricter duplex IPC server
+    /// and intentionally reports that closing state as an accept error, so it is not the right fake.
+    fn pipe_message_server(
+        name: &str,
+    ) -> (
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Receiver<Vec<u8>>,
+    ) {
+        use crate::bindings::{
+            ConnectNamedPipe, CreateNamedPipeW, INVALID_HANDLE_VALUE, PIPE_READMODE_BYTE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        };
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
+
+        const PIPE_ACCESS_INBOUND: u32 = 1;
+        let name = name.to_string();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let wide = to_wide(&name);
+            // SAFETY: `wide` is NUL-terminated and lives for the call; the handle is converted
+            // into an owned File below and closed exactly once.
+            let raw = unsafe {
+                CreateNamedPipeW(
+                    windows_core::PCWSTR(wide.as_ptr()),
+                    PIPE_ACCESS_INBOUND,
+                    (PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS)
+                        as u32,
+                    PIPE_UNLIMITED_INSTANCES as u32,
+                    0,
+                    64 * 1024,
+                    0,
+                    None,
+                )
+            };
+            if raw == INVALID_HANDLE_VALUE || raw.0.is_null() {
+                ready_tx.send(false).unwrap();
+                return;
+            }
+            ready_tx.send(true).unwrap();
+            // SAFETY: `raw` is our unconnected pipe instance. As in rustyfiles, the result is
+            // deliberately ignored: a fast client may already be closing while its bytes are
+            // still available to read.
+            unsafe {
+                let _ = ConnectNamedPipe(raw, None);
+            }
+            // SAFETY: ownership of `raw` moves into the File.
+            let mut connection = unsafe { std::fs::File::from_raw_handle(raw.0 as _) };
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                match connection.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                }
+            }
+            tx.send(bytes).unwrap();
+        });
+        assert!(
+            ready_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+        );
+        (server, rx)
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "coredesk-rustyfiles-test-{name}-{}",
@@ -385,6 +468,55 @@ mod tests {
     fn instance_config_tag_matches_rustyfiles_default_hasher_contract() {
         assert_eq!(instance_config_tag(Path::new("a305")), 0x5c527b22);
         assert_eq!(instance_config_tag(Path::new(r"c:\test")), 0x4ac83bfb);
+    }
+
+    #[test]
+    fn pipe_commands_are_newline_framed_and_absence_is_false() {
+        let name = format!(
+            r"\\.\pipe\coredesk-rustyfiles-test-{}-pipe",
+            std::process::id()
+        );
+        assert!(matches!(
+            send_pipe_command(&name, "ping", std::time::Duration::from_millis(40)),
+            Ok(false)
+        ));
+
+        let (server, rx) = pipe_message_server(&name);
+        assert!(matches!(
+            send_pipe_command(&name, "reload", std::time::Duration::from_millis(500)),
+            Ok(true)
+        ));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            b"reload\n"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_isolated_scan_reads_settings_and_part_failures() {
+        let dir = temp_dir("scan");
+        let settings = dir.join("settings.toml");
+        std::fs::write(
+            &settings,
+            "dock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\nshell_hide_taskbar = true\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("dock-parts.txt"), "desktop not-started\n").unwrap();
+        let name = format!(
+            r"\\.\pipe\coredesk-rustyfiles-test-{}-scan",
+            std::process::id()
+        );
+        let (server, _messages) = pipe_message_server(&name);
+
+        let scan = scan_at(&dir, &name);
+        assert!(scan.settings_present);
+        assert!(scan.settings_read);
+        assert!(scan.dock_running);
+        assert!(scan.part_failures.contains(&RustyfilesPart::DesktopCover));
+        assert!(scan.settings.part_runs(RustyfilesPart::DesktopCover));
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
