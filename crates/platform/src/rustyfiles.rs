@@ -325,11 +325,15 @@ pub fn lock_settings(settings_path: &Path, timeout_ms: u32) -> Option<SettingsLo
     })
 }
 
-/// Writes the generated theme only when its bytes actually change. Returns whether it wrote.
-pub fn write_theme_if_changed(themes_dir: &Path, theme_toml: &str) -> std::io::Result<bool> {
-    let path = themes_dir
-        .join(coredesk_core::rustyfiles::THEME_NAME)
-        .join("theme.toml");
+/// Writes one generated theme only when its bytes actually change. Returns whether it wrote.
+/// The caller chooses the folder name because color updates ping-pong between two generated
+/// names to defeat rustyfiles' same-name theme cache.
+pub fn write_theme_if_changed(
+    themes_dir: &Path,
+    theme_name: &str,
+    theme_toml: &str,
+) -> std::io::Result<bool> {
+    let path = theme_file_path(themes_dir, theme_name);
     if std::fs::read_to_string(&path).ok().as_deref() == Some(theme_toml) {
         return Ok(false);
     }
@@ -337,10 +341,8 @@ pub fn write_theme_if_changed(themes_dir: &Path, theme_toml: &str) -> std::io::R
     Ok(true)
 }
 
-pub fn theme_file_path(themes_dir: &Path) -> PathBuf {
-    themes_dir
-        .join(coredesk_core::rustyfiles::THEME_NAME)
-        .join("theme.toml")
+pub fn theme_file_path(themes_dir: &Path, theme_name: &str) -> PathBuf {
+    themes_dir.join(theme_name).join("theme.toml")
 }
 
 #[cfg(test)]
@@ -564,9 +566,20 @@ mod tests {
     #[test]
     fn theme_write_is_idempotent() {
         let dir = temp_dir("theme");
-        assert!(write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000078\"\n").unwrap());
-        assert!(!write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000078\"\n").unwrap());
-        assert!(write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000079\"\n").unwrap());
+        let theme = coredesk_core::rustyfiles::THEME_NAME;
+        let refresh = coredesk_core::rustyfiles::THEME_NAME_REFRESH;
+        assert!(write_theme_if_changed(&dir, theme, "[dark]\nwindow_bg = \"00000078\"\n").unwrap());
+        assert!(
+            !write_theme_if_changed(&dir, theme, "[dark]\nwindow_bg = \"00000078\"\n").unwrap()
+        );
+        assert!(write_theme_if_changed(&dir, theme, "[dark]\nwindow_bg = \"00000079\"\n").unwrap());
+        assert!(
+            write_theme_if_changed(&dir, refresh, "[dark]\nwindow_bg = \"0000007A\"\n").unwrap()
+        );
+        assert_eq!(
+            theme_file_path(&dir, refresh),
+            dir.join(refresh).join("theme.toml")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

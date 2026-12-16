@@ -153,14 +153,7 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
         )
         .into_iter()
         .collect();
-        let mut color_sync = sync.color_sync;
-        if color_sync.theme_path.is_none() {
-            color_sync.theme_path = Some(
-                coredesk_platform::rustyfiles::theme_file_path(&scan.themes_dir)
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
+        let color_sync = sync.color_sync;
         let observation = RustyfilesObservation {
             installed: scan.installed,
             settings_present: scan.settings_present,
@@ -212,24 +205,33 @@ fn patch_settings_text(
     text: &str,
     config: &BridgeConfig,
     desktop_cover_active: bool,
+    theme_target: Option<&str>,
 ) -> PatchOutcome {
     let settings = rustyfiles::parse_settings(text);
     let mut edited = text.to_string();
     let original = edited.clone();
-    let want_theme = config.color_sync_enabled && !config.fe_effect.is_empty();
+    // `None` means the generated palette is not known to be byte-exact on disk (usually a
+    // write failure). Theme ownership must not be switched to a missing or stale file; live
+    // wallpaper negotiation below remains independent and can still be applied.
+    let want_theme =
+        config.color_sync_enabled && !config.fe_effect.is_empty() && theme_target.is_some();
     let plan = rustyfiles::theme_plan(
         &settings.theme_folder,
         settings.theme_owner,
         settings.previous_theme_folder.as_deref(),
         want_theme,
+        theme_target.unwrap_or(rustyfiles::THEME_NAME),
     );
     match plan {
-        ThemePlan::Activate { ref previous, .. } => {
+        ThemePlan::Activate {
+            ref previous,
+            ref target,
+            ..
+        } => {
             edited =
                 rustyfiles::set_top_level_string(&edited, rustyfiles::PREVIOUS_THEME_KEY, previous);
             edited = rustyfiles::set_top_level_string(&edited, rustyfiles::THEME_OWNER_KEY, "1");
-            edited =
-                rustyfiles::set_top_level_string(&edited, "theme_folder", rustyfiles::THEME_NAME);
+            edited = rustyfiles::set_top_level_string(&edited, "theme_folder", target);
         }
         ThemePlan::Restore { ref previous } => {
             edited = rustyfiles::set_top_level_string(&edited, "theme_folder", previous);
@@ -307,16 +309,41 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
     let mut error = None;
     let mut theme_written = false;
     let want_theme = config.color_sync_enabled && !config.fe_effect.is_empty();
-    if want_theme {
-        let theme = coredesk_core::rustyfiles_theme::theme_toml(
-            &config.fe_light_rgba,
-            &config.fe_dark_rgba,
-        );
-        match coredesk_platform::rustyfiles::write_theme_if_changed(&scan.themes_dir, &theme) {
+    let theme = want_theme.then(|| {
+        coredesk_core::rustyfiles_theme::theme_toml(&config.fe_light_rgba, &config.fe_dark_rgba)
+    });
+    let theme_target = theme.as_ref().map_or(rustyfiles::THEME_NAME, |theme| {
+        let current = scan.settings.theme_folder.as_str();
+        let current_matches = rustyfiles::is_generated_theme_name(current)
+            && std::fs::read_to_string(coredesk_platform::rustyfiles::theme_file_path(
+                &scan.themes_dir,
+                current,
+            ))
+            .ok()
+            .as_deref()
+                == Some(theme.as_str());
+        rustyfiles::target_theme_name(current, current_matches)
+    });
+    let theme_path = theme
+        .as_ref()
+        .map(|_| coredesk_platform::rustyfiles::theme_file_path(&scan.themes_dir, theme_target));
+    if let Some(theme) = theme.as_ref() {
+        match coredesk_platform::rustyfiles::write_theme_if_changed(
+            &scan.themes_dir,
+            theme_target,
+            theme,
+        ) {
             Ok(written) => theme_written = written,
             Err(e) => error = Some(format!("theme write failed: {e}")),
         }
     }
+    let theme_ready = theme.as_ref().is_some_and(|theme| {
+        theme_path
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .as_deref()
+            == Some(theme.as_str())
+    });
 
     let mut settings = None;
     let mut settings_changed = false;
@@ -351,7 +378,9 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
                 color_sync: RustyfilesColorSync {
                     state: RustyfilesColorState::Error,
                     restart_required: false,
-                    theme_path: None,
+                    theme_path: theme_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned()),
                     error: Some("rustyfiles settings are busy".into()),
                 },
                 error: Some("rustyfiles settings are busy".into()),
@@ -368,7 +397,12 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
         if backup_ok {
             match std::fs::read_to_string(&scan.settings_path) {
                 Ok(fresh) => {
-                    let patch = patch_settings_text(&fresh, config, desktop_cover_active);
+                    let patch = patch_settings_text(
+                        &fresh,
+                        config,
+                        desktop_cover_active,
+                        theme_ready.then_some(theme_target),
+                    );
                     color_state = patch.color_state;
                     if patch.live_action != LiveWallpaperAction::Nothing {
                         tracing::info!(action = ?patch.live_action, "rustyfiles live-wallpaper compatibility changed");
@@ -422,7 +456,9 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
                 color_state
             },
             restart_required,
-            theme_path: None,
+            theme_path: theme_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             error: error.clone(),
         },
         error,
@@ -607,9 +643,116 @@ mod tests {
     }
 
     #[test]
+    fn a_color_change_rotates_the_generated_theme_folder_and_preserves_restore_memory() {
+        let dir = temp_dir("rotate-theme");
+        let pipe = format!(
+            r"\\.\pipe\coredesk-rustyfiles-bridge-test-{}-rotate",
+            std::process::id()
+        );
+        let (server, messages) = pipe_message_server(&pipe);
+        let original = "theme_folder = \"CoreDesk\"\n_coredesk_theme_owner = \"1\"\n_coredesk_previous_theme_folder = \"Mine\"\ndock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = false\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        let old_theme = coredesk_core::rustyfiles_theme::theme_toml("#A0DCDCDC", "#78000000");
+        coredesk_platform::rustyfiles::write_theme_if_changed(
+            &dir.join("themes"),
+            rustyfiles::THEME_NAME,
+            &old_theme,
+        )
+        .unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path: settings_path.clone(),
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: true,
+            dock_pipe_name: pipe.clone(),
+            part_failures: Default::default(),
+        };
+        let mut changed = config();
+        changed.video_wallpaper_active = false;
+        changed.fe_light_rgba = "#A045B8FF".into();
+        changed.fe_dark_rgba = "#78301050".into();
+
+        let outcome = synchronize(&scan, &changed);
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert!(outcome.settings_changed);
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"reload\n"
+        );
+        server.join().unwrap();
+
+        let settings = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(
+            settings.contains("theme_folder = \"CoreDesk Refresh\""),
+            "{settings}"
+        );
+        assert!(
+            settings.contains("_coredesk_previous_theme_folder = \"Mine\""),
+            "the generated old name must not replace the user's own theme memory: {settings}"
+        );
+        assert!(
+            !settings.contains("_coredesk_previous_theme_folder = \"CoreDesk\""),
+            "{settings}"
+        );
+        assert!(
+            dir.join("themes")
+                .join(rustyfiles::THEME_NAME_REFRESH)
+                .join("theme.toml")
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_theme_write_does_not_activate_a_missing_theme() {
+        let dir = temp_dir("theme-write-fails");
+        let original = "theme_folder = \"Mine\"\ndock_enabled = false\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes").join(rustyfiles::THEME_NAME),
+            "not a directory",
+        )
+        .unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path: settings_path.clone(),
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: false,
+            dock_pipe_name: String::new(),
+            part_failures: Default::default(),
+        };
+        let mut cfg = config();
+        cfg.video_wallpaper_active = false;
+
+        let outcome = synchronize(&scan, &cfg);
+        assert!(
+            outcome.error.is_some(),
+            "the theme write failure is reported"
+        );
+        let settings = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(
+            settings.contains("theme_folder = \"Mine\""),
+            "settings must not point at a theme whose bytes could not be written: {settings}"
+        );
+        assert!(!settings.contains("_coredesk_theme_owner"), "{settings}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn activation_records_the_previous_theme_without_touching_tables() {
         let input = "theme_folder = \"Mine\"\nunknown = true\n\n[columns]\nname = true\n";
-        let patch = patch_settings_text(input, &config(), false);
+        let patch = patch_settings_text(input, &config(), false, Some(rustyfiles::THEME_NAME));
         assert!(patch.changed);
         assert!(patch.text.contains("theme_folder = \"CoreDesk\""));
         assert!(
@@ -625,7 +768,7 @@ mod tests {
     #[test]
     fn a_user_theme_choice_is_not_fought() {
         let input = "theme_folder = \"Mine\"\n_coredesk_theme_owner = \"1\"\n";
-        let patch = patch_settings_text(input, &config(), false);
+        let patch = patch_settings_text(input, &config(), false, Some(rustyfiles::THEME_NAME));
         assert!(!patch.changed);
         assert_eq!(patch.color_state, RustyfilesColorState::UserOverride);
         assert!(patch.text.contains("theme_folder = \"Mine\""));
@@ -636,7 +779,7 @@ mod tests {
         let mut off = config();
         off.color_sync_enabled = false;
         let input = "theme_folder = \"CoreDesk\"\n_coredesk_theme_owner = \"1\"\n_coredesk_previous_theme_folder = \"Mine\"\n";
-        let patch = patch_settings_text(input, &off, false);
+        let patch = patch_settings_text(input, &off, false, Some(rustyfiles::THEME_NAME));
         assert!(patch.changed);
         assert!(patch.text.contains("theme_folder = \"Mine\""));
         assert!(!patch.text.contains("_coredesk_theme_owner"));
@@ -646,7 +789,7 @@ mod tests {
     #[test]
     fn live_wallpaper_negotiation_is_marked_and_reversible() {
         let input = "desktop_live_wallpaper = false\n";
-        let patch = patch_settings_text(input, &config(), true);
+        let patch = patch_settings_text(input, &config(), true, Some(rustyfiles::THEME_NAME));
         assert_eq!(patch.live_action, LiveWallpaperAction::Enable);
         assert!(patch.text.contains("desktop_live_wallpaper = true"));
         assert!(
@@ -656,12 +799,22 @@ mod tests {
         );
 
         let reverse_input = patch.text.clone();
-        let reverse = patch_settings_text(&reverse_input, &config(), true);
+        let reverse = patch_settings_text(
+            &reverse_input,
+            &config(),
+            true,
+            Some(rustyfiles::THEME_NAME),
+        );
         assert!(!reverse.changed, "do not rewrite the same negotiated state");
 
         let mut no_video = config();
         no_video.video_wallpaper_active = false;
-        let cleanup = patch_settings_text(&reverse_input, &no_video, true);
+        let cleanup = patch_settings_text(
+            &reverse_input,
+            &no_video,
+            true,
+            Some(rustyfiles::THEME_NAME),
+        );
         assert_eq!(cleanup.live_action, LiveWallpaperAction::DisableOwned);
         assert!(cleanup.text.contains("desktop_live_wallpaper = false"));
         assert!(!cleanup.text.contains("_coredesk_live_wallpaper_owner"));
@@ -672,7 +825,7 @@ mod tests {
         let input = "desktop_live_wallpaper = false\n_coredesk_live_wallpaper_owner = \"1\"\n";
         let mut live_only = config();
         live_only.color_sync_enabled = false;
-        let patch = patch_settings_text(input, &live_only, true);
+        let patch = patch_settings_text(input, &live_only, true, Some(rustyfiles::THEME_NAME));
         assert_eq!(patch.live_action, LiveWallpaperAction::Nothing);
         assert!(!patch.changed);
     }

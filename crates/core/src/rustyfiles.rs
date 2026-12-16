@@ -8,10 +8,48 @@ use std::collections::BTreeSet;
 
 /// Name of the generated theme folder inside rustyfiles' `themes` directory.
 pub const THEME_NAME: &str = "CoreDesk";
+/// Second generated theme folder used as a ping-pong target. rustyfiles rereads a theme only
+/// when the configured folder NAME changes; rewriting the same `theme.toml` is not enough for a
+/// process that already loaded it.
+pub const THEME_NAME_REFRESH: &str = "CoreDesk Refresh";
 /// Unknown-to-rustyfiles ownership markers. Its merge-on-save writer preserves unknown keys.
 pub const THEME_OWNER_KEY: &str = "_coredesk_theme_owner";
 pub const PREVIOUS_THEME_KEY: &str = "_coredesk_previous_theme_folder";
 pub const LIVE_WALLPAPER_OWNER_KEY: &str = "_coredesk_live_wallpaper_owner";
+
+/// Whether a theme folder name is one of the two names CoreDesk generates and owns.
+pub fn is_generated_theme_name(name: &str) -> bool {
+    name == THEME_NAME || name == THEME_NAME_REFRESH
+}
+
+/// The other generated theme folder. Alternating names makes rustyfiles' `themes::set` see a
+/// real setting change and therefore reload the palette instead of keeping its cached `Theme`.
+pub fn alternate_theme_name(name: &str) -> &'static str {
+    if name == THEME_NAME_REFRESH {
+        THEME_NAME
+    } else {
+        THEME_NAME_REFRESH
+    }
+}
+
+/// Chooses where the next generated palette goes. A non-generated selection activates the
+/// canonical folder; an active generated folder is reused when its bytes already match, and
+/// otherwise the write goes to its counterpart so the folder-name change forces a reread.
+pub fn target_theme_name(current_folder: &str, current_theme_matches: bool) -> &'static str {
+    if is_generated_theme_name(current_folder) {
+        if current_theme_matches {
+            if current_folder == THEME_NAME_REFRESH {
+                THEME_NAME_REFRESH
+            } else {
+                THEME_NAME
+            }
+        } else {
+            alternate_theme_name(current_folder)
+        }
+    } else {
+        THEME_NAME
+    }
+}
 
 /// A shell part rustyfiles can own while its dock runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -265,9 +303,15 @@ pub fn desired_conflicts_with_failures(
 /// What the theme-folder handoff should do on this poll.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemePlan {
-    /// Select the generated theme and remember what the user had before. `adopt` means the
-    /// generated name was already selected, so there is no meaningful previous theme.
-    Activate { previous: String, adopt: bool },
+    /// Select the generated theme and remember what the user had before. `adopt` means a
+    /// generated name was already selected without ownership metadata, so there is no
+    /// meaningful previous theme. `target` is the generated folder this activation must select;
+    /// it can be the refresh counterpart when a color update must force rustyfiles to reread.
+    Activate {
+        previous: String,
+        adopt: bool,
+        target: String,
+    },
     /// Color sync is off: restore the recorded previous selection and clear ownership metadata.
     Restore { previous: String },
     /// The user moved away from our theme while it was active. Do not fight that choice.
@@ -283,27 +327,44 @@ pub fn theme_plan(
     owner: bool,
     previous_folder: Option<&str>,
     want_active: bool,
+    desired_folder: &str,
 ) -> ThemePlan {
     if want_active {
-        if current_folder == THEME_NAME {
+        if current_folder == desired_folder {
             if owner {
                 ThemePlan::Keep
             } else {
                 ThemePlan::Activate {
                     previous: String::new(),
                     adopt: true,
+                    target: desired_folder.to_string(),
                 }
+            }
+        } else if owner && is_generated_theme_name(current_folder) {
+            // The selection is still ours and only the ping-pong target changed. Preserve the
+            // original previous-theme memory verbatim instead of recording a generated folder
+            // as if it had been the user's own choice.
+            ThemePlan::Activate {
+                previous: previous_folder.unwrap_or_default().to_string(),
+                adopt: false,
+                target: desired_folder.to_string(),
             }
         } else if owner {
             ThemePlan::UserOverride
         } else {
+            let generated = is_generated_theme_name(current_folder);
             ThemePlan::Activate {
-                previous: current_folder.to_string(),
-                adopt: false,
+                previous: if generated {
+                    String::new()
+                } else {
+                    current_folder.to_string()
+                },
+                adopt: generated,
+                target: desired_folder.to_string(),
             }
         }
     } else if owner {
-        if current_folder == THEME_NAME {
+        if is_generated_theme_name(current_folder) {
             ThemePlan::Restore {
                 previous: previous_folder.unwrap_or_default().to_string(),
             }
@@ -593,25 +654,65 @@ mod tests {
     #[test]
     fn theme_folder_handoff_does_not_fight_a_user_override() {
         assert_eq!(
-            theme_plan("User Theme", false, None, true),
+            theme_plan("User Theme", false, None, true, THEME_NAME),
             ThemePlan::Activate {
                 previous: "User Theme".into(),
-                adopt: false
+                adopt: false,
+                target: THEME_NAME.into(),
             }
         );
         assert_eq!(
-            theme_plan("User Theme", true, Some("Older"), true),
+            theme_plan("User Theme", true, Some("Older"), true, THEME_NAME),
             ThemePlan::UserOverride
         );
         assert_eq!(
-            theme_plan(THEME_NAME, true, Some("Older"), false),
+            theme_plan(THEME_NAME, true, Some("Older"), false, THEME_NAME),
             ThemePlan::Restore {
                 previous: "Older".into()
             }
         );
         assert_eq!(
-            theme_plan("User Theme", true, Some("Older"), false),
+            theme_plan("User Theme", true, Some("Older"), false, THEME_NAME),
             ThemePlan::ClearMetadata
+        );
+    }
+
+    #[test]
+    fn generated_theme_names_rotate_to_force_rustyfiles_to_reread_colors() {
+        assert!(is_generated_theme_name(THEME_NAME));
+        assert!(is_generated_theme_name(THEME_NAME_REFRESH));
+        assert!(!is_generated_theme_name("User Theme"));
+        assert_eq!(alternate_theme_name(THEME_NAME), THEME_NAME_REFRESH);
+        assert_eq!(alternate_theme_name(THEME_NAME_REFRESH), THEME_NAME);
+        assert_eq!(target_theme_name(THEME_NAME, true), THEME_NAME);
+        assert_eq!(target_theme_name(THEME_NAME, false), THEME_NAME_REFRESH);
+        assert_eq!(target_theme_name(THEME_NAME_REFRESH, false), THEME_NAME);
+        assert_eq!(target_theme_name("User Theme", false), THEME_NAME);
+
+        assert_eq!(
+            theme_plan(THEME_NAME, true, Some("Older"), true, THEME_NAME_REFRESH),
+            ThemePlan::Activate {
+                previous: "Older".into(),
+                adopt: false,
+                target: THEME_NAME_REFRESH.into(),
+            },
+            "rotation is still one owned activation and must not overwrite the user's theme memory"
+        );
+        assert_eq!(
+            theme_plan(THEME_NAME_REFRESH, true, Some("Older"), false, THEME_NAME),
+            ThemePlan::Restore {
+                previous: "Older".into()
+            },
+            "both generated names are CoreDesk-owned for restore"
+        );
+        assert_eq!(
+            theme_plan(THEME_NAME, false, None, true, THEME_NAME_REFRESH),
+            ThemePlan::Activate {
+                previous: String::new(),
+                adopt: true,
+                target: THEME_NAME_REFRESH.into(),
+            },
+            "adopting a stale generated folder must not remember that artifact as the user's theme"
         );
     }
 
