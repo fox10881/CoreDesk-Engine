@@ -223,8 +223,13 @@ fn patch_settings_text(
     // `None` means the generated palette is not known to be byte-exact on disk (usually a
     // write failure). Theme ownership must not be switched to a missing or stale file; live
     // wallpaper negotiation below remains independent and can still be applied.
-    let want_theme =
-        config.color_sync_enabled && !config.fe_effect.is_empty() && theme_target.is_some();
+    // The master integration switch gates every write, color sync included: it is the parent
+    // of the color child toggle in the settings UI. With it off, `want_theme` is false and an
+    // owned theme is restored rather than kept, exactly like switching color sync itself off.
+    let want_theme = config.integration_enabled
+        && config.color_sync_enabled
+        && !config.fe_effect.is_empty()
+        && theme_target.is_some();
     let plan = rustyfiles::theme_plan(
         &settings.theme_folder,
         settings.theme_owner,
@@ -283,7 +288,7 @@ fn patch_settings_text(
         LiveWallpaperAction::Nothing => {}
     }
 
-    let color_state = if !config.color_sync_enabled {
+    let color_state = if !config.integration_enabled || !config.color_sync_enabled {
         RustyfilesColorState::Disabled
     } else if config.fe_effect.is_empty() {
         RustyfilesColorState::NoEffect
@@ -321,7 +326,8 @@ struct SyncOutcome {
 fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig) -> SyncOutcome {
     let mut error = None;
     let mut theme_written = false;
-    let want_theme = config.color_sync_enabled && !config.fe_effect.is_empty();
+    let want_theme =
+        config.integration_enabled && config.color_sync_enabled && !config.fe_effect.is_empty();
     let theme = want_theme.then(|| {
         coredesk_core::rustyfiles_theme::theme_toml(&config.fe_light_rgba, &config.fe_dark_rgba)
     });
@@ -916,5 +922,30 @@ mod tests {
         let patch = patch_settings_text(input, &live_only, true, Some(rustyfiles::THEME_NAME));
         assert_eq!(patch.live_action, LiveWallpaperAction::Nothing);
         assert!(!patch.changed);
+    }
+
+    #[test]
+    fn the_integration_master_switch_gates_and_restores_color_sync() {
+        let mut master_off = config();
+        master_off.integration_enabled = false;
+        // The child color toggle stays on: it must mean nothing while the parent is off, and
+        // an owned theme is handed back exactly as when color sync itself is switched off.
+        let input = "theme_folder = \"CoreDesk\"\n_coredesk_theme_owner = \"1\"\n_coredesk_previous_theme_folder = \"Mine\"\n";
+        let patch = patch_settings_text(input, &master_off, false, Some(rustyfiles::THEME_NAME));
+        assert!(
+            patch.changed,
+            "turning the integration off hands the theme back"
+        );
+        assert!(patch.text.contains("theme_folder = \"Mine\""));
+        assert_eq!(patch.color_state, RustyfilesColorState::Disabled);
+
+        // A foreign theme is never adopted while the integration is off either.
+        let foreign = "theme_folder = \"Mine\"\n";
+        let patch = patch_settings_text(foreign, &master_off, false, Some(rustyfiles::THEME_NAME));
+        assert!(
+            !patch.text.contains("theme_folder = \"CoreDesk\""),
+            "{}",
+            patch.text
+        );
     }
 }
