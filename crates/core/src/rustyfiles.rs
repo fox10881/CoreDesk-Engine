@@ -46,6 +46,9 @@ pub enum RustyfilesConflict {
 pub struct RustyfilesSettings {
     pub dock_enabled: bool,
     pub dock_one_switch: Option<bool>,
+    /// Whether the key existed at all, even with an invalid value. rustyfiles collects the
+    /// legacy unnamed-parts list only when the key is absent, so presence is migration evidence.
+    pub dock_one_switch_present: bool,
     pub shell_desktop_cover: Option<bool>,
     pub shell_hide_taskbar: Option<bool>,
     pub shell_win_key: Option<bool>,
@@ -125,7 +128,10 @@ pub fn parse_settings(text: &str) -> RustyfilesSettings {
         };
         match key {
             "dock_enabled" => out.dock_enabled = bool_value(value).unwrap_or(false),
-            "dock_one_switch" => out.dock_one_switch = bool_value(value),
+            "dock_one_switch" => {
+                out.dock_one_switch = bool_value(value);
+                out.dock_one_switch_present = true;
+            }
             // rustyfiles' lenient reader treats an invalid value for one of these safety-critical
             // part switches as an explicit false: a typo must never install a keyboard hook or hide
             // the taskbar. Presence therefore matters here, unlike the ordinary optional keys.
@@ -161,9 +167,10 @@ pub fn parse_settings(text: &str) -> RustyfilesSettings {
 impl RustyfilesSettings {
     fn legacy_holds_unnamed_parts_off(&self) -> bool {
         // rustyfiles' migration: a file with the dock on but no one-switch marker holds every
-        // part it does not explicitly name off. Once the marker exists, a missing key follows
-        // the part's default (on).
-        self.dock_enabled && self.dock_one_switch != Some(true)
+        // part it does not explicitly name off. Once the marker exists — even as false or as
+        // an invalid value — the migration is considered already handled and a missing key
+        // follows the part's default (on).
+        self.dock_enabled && !self.dock_one_switch_present
     }
 
     fn part_own_value(&self, part: RustyfilesPart) -> bool {
@@ -555,6 +562,17 @@ mod tests {
             "dock_enabled = true\ndock_one_switch = true\nshell_hide_taskbar = false\n",
         );
         assert!(!held.part_runs(RustyfilesPart::Taskbar));
+
+        let explicit_marker = parse_settings("dock_enabled = true\ndock_one_switch = false\n");
+        assert!(
+            explicit_marker.part_runs(RustyfilesPart::Taskbar),
+            "a present marker means the one-switch migration already happened"
+        );
+        let invalid_marker = parse_settings("dock_enabled = true\ndock_one_switch = \"yes\"\n");
+        assert!(
+            invalid_marker.part_runs(RustyfilesPart::Taskbar),
+            "rustyfiles only collects unnamed legacy parts when the marker key is absent"
+        );
     }
 
     #[test]
