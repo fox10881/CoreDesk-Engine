@@ -203,10 +203,40 @@ fn palette_entries(base: Rgba, dark: bool) -> Vec<(&'static str, String)> {
     } else {
         mix_rgb(rgb, (255, 255, 255), 0.32)
     };
+    let titlebar = if dark {
+        mix_rgb(rgb, (0, 0, 0), 0.16)
+    } else {
+        mix_rgb(rgb, (255, 255, 255), 0.45)
+    };
+    let sidebar = if dark {
+        mix_rgb(rgb, (255, 255, 255), 0.07)
+    } else {
+        mix_rgb(rgb, (255, 255, 255), 0.24)
+    };
     push(
         &mut entries,
         "window_bg",
         rrggbbaa(rgb.0, rgb.1, rgb.2, window_alpha),
+    );
+    push(
+        &mut entries,
+        "titlebar_bg",
+        rrggbbaa(
+            titlebar.0,
+            titlebar.1,
+            titlebar.2,
+            alpha_scaled(base.a, 0.45, 0, 0xB0),
+        ),
+    );
+    push(
+        &mut entries,
+        "sidebar_bg",
+        rrggbbaa(
+            sidebar.0,
+            sidebar.1,
+            sidebar.2,
+            alpha_scaled(base.a, 0.32, 0, 0xA0),
+        ),
     );
     push(
         &mut entries,
@@ -226,6 +256,7 @@ fn palette_entries(base: Rgba, dark: bool) -> Vec<(&'static str, String)> {
     push(&mut entries, "text", text.to_string());
     push(&mut entries, "text_secondary", text2.to_string());
     push(&mut entries, "text_tertiary", text3.to_string());
+    let mut selection_fill = selection.to_string();
     if let Some((accent, accent_text)) = accent_pair(base, dark) {
         push(
             &mut entries,
@@ -242,10 +273,11 @@ fn palette_entries(base: Rgba, dark: bool) -> Vec<(&'static str, String)> {
             "selection_border",
             rrggbbaa(accent.0, accent.1, accent.2, 0x8C),
         );
+        selection_fill = rrggbbaa(accent.0, accent.1, accent.2, if dark { 0x2E } else { 0x24 });
     }
     push(&mut entries, "hover", hover.to_string());
     push(&mut entries, "pressed", pressed.to_string());
-    push(&mut entries, "selection", selection.to_string());
+    push(&mut entries, "selection", selection_fill);
     push(&mut entries, "tab_active", tab.to_string());
     entries
 }
@@ -302,6 +334,8 @@ mod tests {
         assert!(theme.contains("window_bg = \"#DCDCDCA0\""), "{theme}");
         assert!(theme.contains("[dark]"));
         assert!(theme.contains("[light]"));
+        assert!(theme.contains("titlebar_bg ="), "{theme}");
+        assert!(theme.contains("sidebar_bg ="), "{theme}");
     }
 
     #[test]
