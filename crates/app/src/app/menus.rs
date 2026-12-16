@@ -831,7 +831,7 @@ impl App {
             }
             CMD_FENCE_OPEN_FOLDER => {
                 if let Some(dir) = portal_dir.as_deref() {
-                    let _ = shell::shell_execute(dir, None, None);
+                    self.open_in_file_manager(dir, false);
                 }
             }
             CMD_PORTAL_UP => self.portal_up(fence),

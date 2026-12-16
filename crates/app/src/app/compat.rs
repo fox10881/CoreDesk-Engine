@@ -65,6 +65,11 @@ impl App {
         let Some(observation) = rustyfiles_bridge::take_latest() else {
             return;
         };
+        tracing::info!(
+            conflicts = ?observation.conflicts,
+            color = ?observation.color_sync.state,
+            "rustyfiles observation reached the shell thread"
+        );
         let was_video_suspended = self.rustyfiles_video_suspended();
         let desired: BTreeSet<RustyfilesConflict> =
             if self.state.config.settings.rustyfiles_integration {
@@ -160,8 +165,9 @@ impl App {
     /// user actually sees. While rustyfiles takes over foreign Explorer windows, launching
     /// its own binary with the argument contract its catch itself uses to re-open a caught
     /// window skips the flash-and-close round trip entirely. Otherwise the shell's default
-    /// verb decides, which is Explorer on a vanilla system.
-    pub(super) fn open_in_file_manager(&self, target: &Path, select: bool) {
+    /// verb decides, which is Explorer on a vanilla system. Returns whether any launch was
+    /// actually initiated, so callers can keep their open-count bookkeeping honest.
+    pub(super) fn open_in_file_manager(&self, target: &Path, select: bool) -> bool {
         if self.state.config.settings.rustyfiles_integration
             && let Some(observation) = &self.rustyfiles.observation
             && observation.catching_explorer
@@ -176,7 +182,7 @@ impl App {
             match command.spawn() {
                 Ok(_) => {
                     tracing::info!(target = %target.display(), select, "opened through rustyfiles directly");
-                    return;
+                    return true;
                 }
                 Err(e) => {
                     tracing::warn!(%e, "rustyfiles did not launch; falling back to the shell");
@@ -187,18 +193,24 @@ impl App {
             use std::os::windows::process::CommandExt;
             // `/select,"<path>"`: quoted as a whole (what `arg` does once a space appears),
             // the argument makes Explorer open Documents instead.
-            let _ = std::process::Command::new(
+            return std::process::Command::new(
                 coredesk_platform::shell::system_root().join("explorer.exe"),
             )
             .raw_arg(format!("/select,\"{}\"", target.display()))
-            .spawn();
-        } else if let Err(e) = coredesk_platform::shell::shell_execute(target, None, None) {
-            tracing::warn!(%e, target = %target.display(), "shell folder open failed; trying explorer.exe");
-            let _ = std::process::Command::new(
-                coredesk_platform::shell::system_root().join("explorer.exe"),
-            )
-            .arg(target)
-            .spawn();
+            .spawn()
+            .is_ok();
+        }
+        match coredesk_platform::shell::shell_execute(target, None, None) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(%e, target = %target.display(), "shell folder open failed; trying explorer.exe");
+                std::process::Command::new(
+                    coredesk_platform::shell::system_root().join("explorer.exe"),
+                )
+                .arg(target)
+                .spawn()
+                .is_ok()
+            }
         }
     }
 

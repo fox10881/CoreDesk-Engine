@@ -613,24 +613,36 @@ impl App {
         // The fence window owns UAC/consent UI the shell may raise for the launch.
         let owner = self.window_for(from).map(|w| w.hwnd());
         tracing::info!(?item, path = %path.display(), "launch requested");
-        match shell::shell_execute(&path, None, owner) {
-            Ok(()) => {
-                tracing::info!(path = %path.display(), "launch completed");
-                self.state.note_opened(item);
-                // A fence sorted by open count reorders; persist lazily with the next save.
-                let sorted: Vec<FenceId> = self
-                    .state
-                    .fences()
-                    .iter()
-                    .filter(|f| f.view.sort == SortMode::OpenCount && f.contains_item(item))
-                    .map(|f| f.id)
-                    .collect();
-                for f in sorted {
-                    self.refresh_fence(f);
+        // A folder opens in the file manager the user actually sees — while rustyfiles
+        // catches Explorer windows that means its own binary, skipping the flash-and-close
+        // round trip. Anything else keeps the shell's default verb so documents and apps
+        // open in the programs they belong to.
+        let launched = if it.is_folder {
+            self.open_in_file_manager(&path, false)
+        } else {
+            match shell::shell_execute(&path, None, owner) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "launch failed");
+                    false
                 }
-                self.schedule_save();
             }
-            Err(e) => tracing::warn!(path = %path.display(), error = %e, "launch failed"),
+        };
+        if launched {
+            tracing::info!(path = %path.display(), "launch completed");
+            self.state.note_opened(item);
+            // A fence sorted by open count reorders; persist lazily with the next save.
+            let sorted: Vec<FenceId> = self
+                .state
+                .fences()
+                .iter()
+                .filter(|f| f.view.sort == SortMode::OpenCount && f.contains_item(item))
+                .map(|f| f.id)
+                .collect();
+            for f in sorted {
+                self.refresh_fence(f);
+            }
+            self.schedule_save();
         }
     }
 
