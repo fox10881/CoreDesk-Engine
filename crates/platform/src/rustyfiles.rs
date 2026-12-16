@@ -262,7 +262,15 @@ pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
 /// Keeps one untouched pre-CoreDesk copy next to rustyfiles' settings before the first write.
 pub fn backup_settings_once(settings_path: &Path) -> std::io::Result<()> {
     let backup = settings_path.with_file_name("settings.toml.coredesk-backup");
-    if settings_path.is_file() && !backup.exists() {
+    if backup.exists() {
+        return backup.is_file().then_some(()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "the rustyfiles settings backup path is not a file",
+            )
+        });
+    }
+    if settings_path.is_file() {
         std::fs::copy(settings_path, backup)?;
     }
     Ok(())
@@ -519,6 +527,19 @@ mod tests {
         assert!(scan.part_failures.contains(&RustyfilesPart::DesktopCover));
         assert!(scan.settings.part_runs(RustyfilesPart::DesktopCover));
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unusable_backup_path_is_an_error_not_a_successful_backup() {
+        let dir = temp_dir("backup-blocked");
+        let settings = dir.join("settings.toml");
+        std::fs::write(&settings, "theme_folder = \"Mine\"\n").unwrap();
+        std::fs::create_dir(dir.join("settings.toml.coredesk-backup")).unwrap();
+        assert!(
+            backup_settings_once(&settings).is_err(),
+            "a directory cannot be the pristine backup copy"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

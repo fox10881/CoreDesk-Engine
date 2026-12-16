@@ -357,10 +357,16 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
                 error: Some("rustyfiles settings are busy".into()),
             };
         };
-        let backup = coredesk_platform::rustyfiles::backup_settings_once(&scan.settings_path);
-        match backup {
-            Err(e) => error = Some(format!("settings backup failed: {e}")),
-            Ok(()) => match std::fs::read_to_string(&scan.settings_path) {
+        let backup_ok =
+            match coredesk_platform::rustyfiles::backup_settings_once(&scan.settings_path) {
+                Err(e) => {
+                    error = Some(format!("settings backup failed: {e}"));
+                    false
+                }
+                Ok(()) => true,
+            };
+        if backup_ok {
+            match std::fs::read_to_string(&scan.settings_path) {
                 Ok(fresh) => {
                     let patch = patch_settings_text(&fresh, config, desktop_cover_active);
                     color_state = patch.color_state;
@@ -386,7 +392,7 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
                     }
                 }
                 Err(e) => error = Some(format!("settings read failed: {e}")),
-            },
+            }
         }
     }
 
@@ -511,6 +517,40 @@ mod tests {
             video_wallpaper_active: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn synchronization_aborts_the_settings_write_when_the_backup_fails() {
+        let dir = temp_dir("backup-fails");
+        let pipe = format!(
+            r"\\.\pipe\coredesk-rustyfiles-bridge-test-{}-backup",
+            std::process::id()
+        );
+        let original = "theme_folder = \"Mine\"\ndock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        std::fs::create_dir(dir.join("settings.toml.coredesk-backup")).unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path: settings_path.clone(),
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: false,
+            dock_pipe_name: pipe,
+            part_failures: Default::default(),
+        };
+
+        let outcome = synchronize(&scan, &config());
+        assert!(outcome.error.is_some(), "the failed backup is reported");
+        assert_eq!(
+            std::fs::read_to_string(&settings_path).unwrap(),
+            original,
+            "third-party settings must not be rewritten without the pristine backup"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
