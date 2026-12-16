@@ -1989,20 +1989,15 @@ impl App {
                     }
                 }
                 Some("openConfigFolder") => {
-                    // Explorer opens Documents for a path it cannot see: hand it the real one.
-                    use std::os::windows::process::CommandExt;
+                    // The file goes through the user's real file manager: selecting it when it
+                    // exists, opening its folder otherwise.
                     let path = self.state.config_path_on_disk();
-                    let mut explorer = std::process::Command::new(
-                        coredesk_platform::shell::system_root().join("explorer.exe"),
-                    );
                     if path.is_file() {
-                        // Quoted as a whole (what `arg` does once a space appears), the
-                        // `/select` argument opens Documents too.
-                        explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+                        self.open_in_file_manager(&path, true);
                     } else {
-                        explorer.arg(path.parent().unwrap_or(&path));
+                        let folder = path.parent().unwrap_or(&path).to_path_buf();
+                        self.open_in_file_manager(&folder, false);
                     }
-                    let _ = explorer.spawn();
                 }
                 Some("pickVideoWallpaper") => self.pick_video_wallpaper(),
                 Some("applyVideoWallpaper") => {
@@ -2051,11 +2046,7 @@ impl App {
                 Some("openThemesFolder") => {
                     let dir = self.themes_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new(
-                        coredesk_platform::shell::system_root().join("explorer.exe"),
-                    )
-                    .arg(&dir)
-                    .spawn();
+                    self.open_in_file_manager(&dir, false);
                 }
                 Some("exportItem") => match v.get("kind").and_then(|k| k.as_str()) {
                     Some("theme") => {

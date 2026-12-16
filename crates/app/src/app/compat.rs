@@ -156,6 +156,52 @@ impl App {
         }
     }
 
+    /// Opens a folder — or one item selected inside its folder — in the file manager the
+    /// user actually sees. While rustyfiles takes over foreign Explorer windows, launching
+    /// its own binary with the argument contract its catch itself uses to re-open a caught
+    /// window skips the flash-and-close round trip entirely. Otherwise the shell's default
+    /// verb decides, which is Explorer on a vanilla system.
+    pub(super) fn open_in_file_manager(&self, target: &Path, select: bool) {
+        if self.state.config.settings.rustyfiles_integration
+            && let Some(observation) = &self.rustyfiles.observation
+            && observation.catching_explorer
+            && let Some(exe) = observation.exe_path.as_deref()
+        {
+            let mut command = std::process::Command::new(exe);
+            if select {
+                command.arg(format!("/select,{}", target.display()));
+            } else {
+                command.arg(target);
+            }
+            match command.spawn() {
+                Ok(_) => {
+                    tracing::info!(target = %target.display(), select, "opened through rustyfiles directly");
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(%e, "rustyfiles did not launch; falling back to the shell");
+                }
+            }
+        }
+        if select {
+            use std::os::windows::process::CommandExt;
+            // `/select,"<path>"`: quoted as a whole (what `arg` does once a space appears),
+            // the argument makes Explorer open Documents instead.
+            let _ = std::process::Command::new(
+                coredesk_platform::shell::system_root().join("explorer.exe"),
+            )
+            .raw_arg(format!("/select,\"{}\"", target.display()))
+            .spawn();
+        } else if let Err(e) = coredesk_platform::shell::shell_execute(target, None, None) {
+            tracing::warn!(%e, target = %target.display(), "shell folder open failed; trying explorer.exe");
+            let _ = std::process::Command::new(
+                coredesk_platform::shell::system_root().join("explorer.exe"),
+            )
+            .arg(target)
+            .spawn();
+        }
+    }
+
     fn conflict_label(conflict: RustyfilesConflict) -> String {
         match conflict {
             RustyfilesConflict::Desktop => coredesk_core::i18n::text("栅栏和桌面效果").to_string(),
