@@ -56,7 +56,7 @@ pub fn installed_exe_path() -> Option<PathBuf> {
     Some(local_dir()?.join("current").join("rustyfiles.exe"))
 }
 
-/// FNV-1a over the lowercase UTF-8 path, exactly rustyfiles' `config_tag` algorithm.
+/// FNV-1a over the lowercase UTF-8 path, exactly rustyfiles' settings-save lock algorithm.
 pub fn config_tag(path: &Path) -> u32 {
     let lower = path.to_string_lossy().to_lowercase();
     let mut hash = 2_166_136_261u32;
@@ -65,6 +65,16 @@ pub fn config_tag(path: &Path) -> u32 {
         hash = hash.wrapping_mul(16_777_619);
     }
     hash
+}
+
+/// rustyfiles' instance-group config suffix hash (`DefaultHasher` over the lowercase path).
+/// This is a different hash from the FNV settings-lock name; conflating them makes portable or
+/// test-config docks unreachable even though their pipe exists.
+pub fn instance_config_tag(path: &Path) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    path.to_string_lossy().to_lowercase().hash(&mut hash);
+    hash.finish() as u32
 }
 
 fn current_session() -> u32 {
@@ -90,7 +100,7 @@ pub fn dock_pipe_name() -> String {
     {
         // A custom config in this process normally means an isolated integration test. The
         // standard install has no suffix.
-        name.push_str(&format!("-{:x}", config_tag(&config)));
+        name.push_str(&format!("-{:08x}", instance_config_tag(&config)));
     }
     let session = current_session();
     if session > 1 {
@@ -214,7 +224,10 @@ pub struct SettingsLock {
 }
 
 pub fn lock_settings(settings_path: &Path, timeout_ms: u32) -> Option<SettingsLock> {
-    let name = format!(r"Local\rustyfiles-settings-{:x}", config_tag(settings_path));
+    let name = format!(
+        r"Local\rustyfiles-settings-{:08x}",
+        config_tag(settings_path)
+    );
     let wide = to_wide(&name);
     // SAFETY: plain FFI calls. The mutex handle is owned by the guard and closed in Drop.
     let handle = unsafe { CreateMutexW(None, false, windows_core::PCWSTR(wide.as_ptr())) };
@@ -270,6 +283,17 @@ mod tests {
     #[test]
     fn config_tag_matches_rustyfiles_fnv1a_contract() {
         assert_eq!(config_tag(Path::new(r"c:\test\settings.toml")), 0xe4140a0d);
+        assert_eq!(
+            config_tag(Path::new("a305")),
+            0x0fa1f076,
+            "the settings mutex name needs this leading zero"
+        );
+    }
+
+    #[test]
+    fn instance_config_tag_matches_rustyfiles_default_hasher_contract() {
+        assert_eq!(instance_config_tag(Path::new("a305")), 0x5c527b22);
+        assert_eq!(instance_config_tag(Path::new(r"c:\test")), 0x4ac83bfb);
     }
 
     #[test]
