@@ -36,6 +36,8 @@ pub struct Scan {
     pub main_running: bool,
     /// The exact pipe this scan answered on; reloads must return to the same isolated instance.
     pub dock_pipe_name: String,
+    /// DirectLook's best-effort reload pipe for the same isolated configuration.
+    pub directlook_pipe_name: String,
     /// Parts the running dock itself reports as failed in `dock-parts.txt`.
     pub part_failures: BTreeSet<RustyfilesPart>,
 }
@@ -136,13 +138,23 @@ fn instance_suffix(config: Option<&Path>) -> String {
     })
 }
 
-fn pipe_name_for(user: &str, config: Option<&Path>, session: u32) -> String {
-    let mut name = format!(r"\\.\pipe\rustyfiles-dock-{user}");
+fn pipe_name_for_app(app: &str, user: &str, config: Option<&Path>, session: u32) -> String {
+    let mut name = format!(r"\\.\pipe\{app}-{user}");
     name.push_str(&instance_suffix(config));
-    if session > 1 {
+    if app == "rustyfiles-dock" && session > 1 {
         name.push_str(&format!("-s{session}"));
     }
     name
+}
+
+fn pipe_name_for(user: &str, config: Option<&Path>, session: u32) -> String {
+    pipe_name_for_app("rustyfiles-dock", user, config, session)
+}
+
+fn directlook_pipe_name_for(user: &str, config: Option<&Path>) -> String {
+    // DirectLook is deliberately not session-scoped in rustyfiles; only the dock carries the
+    // `-sN` suffix because stopping/reloading the wrong desktop session would be harmful.
+    pipe_name_for_app("directlook", user, config, 1)
 }
 
 fn main_mutex_name_for(user: &str, config: Option<&Path>) -> String {
@@ -166,6 +178,13 @@ pub fn main_running() -> bool {
 pub fn dock_pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
     pipe_name_for(&user, pipe_config_dir().as_deref(), current_session())
+}
+
+/// DirectLook's newline command pipe for this user/config. It is optional: previews are often
+/// not running, and absence is a normal `Ok(false)` from `send_pipe_command`.
+pub fn directlook_pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    directlook_pipe_name_for(&user, pipe_config_dir().as_deref())
 }
 
 fn write_pipe_once(name: &str, command: &str) -> std::io::Result<()> {
@@ -210,7 +229,7 @@ pub fn dock_running() -> bool {
     send_dock_command("ping", std::time::Duration::from_millis(500)).unwrap_or(false)
 }
 
-fn scan_at(config: &Path, pipe_name: &str, main_running: bool) -> Scan {
+fn scan_at(config: &Path, pipe_name: &str, directlook_pipe_name: &str, main_running: bool) -> Scan {
     let settings_path = config.join("settings.toml");
     let read = std::fs::read_to_string(&settings_path);
     let settings_present = settings_path.is_file();
@@ -247,13 +266,19 @@ fn scan_at(config: &Path, pipe_name: &str, main_running: bool) -> Scan {
         dock_running,
         main_running,
         dock_pipe_name: pipe_name.to_string(),
+        directlook_pipe_name: directlook_pipe_name.to_string(),
         part_failures,
     }
 }
 
 pub fn scan() -> Scan {
     let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
-    scan_at(&config, &dock_pipe_name(), main_running())
+    scan_at(
+        &config,
+        &dock_pipe_name(),
+        &directlook_pipe_name(),
+        main_running(),
+    )
 }
 
 /// Atomically replaces a small text file by writing a sibling temporary file and renaming it.
@@ -478,6 +503,14 @@ mod tests {
             main_mutex_name_for("user", Some(Path::new(r"c:\test"))),
             r"Local\rustyfiles-user-4ac83bfb"
         );
+        assert_eq!(
+            directlook_pipe_name_for("user", None),
+            r"\\.\pipe\directlook-user"
+        );
+        assert_eq!(
+            directlook_pipe_name_for("user", Some(Path::new(r"c:\test"))),
+            r"\\.\pipe\directlook-user-4ac83bfb"
+        );
     }
 
     #[test]
@@ -550,7 +583,7 @@ mod tests {
         );
         let (server, _messages) = pipe_message_server(&name);
 
-        let scan = scan_at(&dir, &name, false);
+        let scan = scan_at(&dir, &name, "directlook-test-pipe", false);
         assert!(!scan.main_running);
         assert!(scan.settings_present);
         assert!(scan.settings_read);

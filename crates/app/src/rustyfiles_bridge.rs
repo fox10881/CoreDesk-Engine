@@ -14,6 +14,9 @@ use std::time::Duration;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 const PIPE_TIMEOUT: Duration = Duration::from_millis(500);
+/// DirectLook's reload line (`look::ipc::Msg::Reload` in rustyfiles 1.2.2). Sending it is
+/// best-effort: the preview process is optional and absence is normal.
+const DIRECTLOOK_RELOAD: &str = "\u{1}dl:reload";
 
 /// The CoreDesk inputs the bridge needs. It is cloned across the thread boundary; no runtime
 /// shell object or user configuration store is shared with the worker.
@@ -457,6 +460,19 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
         }
     }
 
+    // DirectLook is a separate optional preview process with its own reload command. Unlike
+    // the primary file manager it can pick the theme up live, so give it the same opportunity;
+    // a missing or busy preview is not a synchronization failure.
+    if theme_selection_changed || theme_written {
+        if let Err(e) = coredesk_platform::rustyfiles::send_pipe_command(
+            &scan.directlook_pipe_name,
+            DIRECTLOOK_RELOAD,
+            PIPE_TIMEOUT,
+        ) {
+            tracing::debug!(%e, "rustyfiles DirectLook reload could not be sent");
+        }
+    }
+
     SyncOutcome {
         settings,
         settings_changed,
@@ -588,6 +604,7 @@ mod tests {
             dock_running: false,
             main_running: false,
             dock_pipe_name: pipe,
+            directlook_pipe_name: String::new(),
             part_failures: Default::default(),
         };
 
@@ -609,6 +626,11 @@ mod tests {
             std::process::id()
         );
         let (server, messages) = pipe_message_server(&pipe);
+        let directlook_pipe = format!(
+            r"\\.\pipe\coredesk-rustyfiles-bridge-test-{}-directlook",
+            std::process::id()
+        );
+        let (directlook_server, directlook_messages) = pipe_message_server(&directlook_pipe);
         let original = "theme_folder = \"Mine\"\ndock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\ndesktop_live_wallpaper = false\n";
         let settings_path = dir.join("settings.toml");
         std::fs::write(&settings_path, original).unwrap();
@@ -623,6 +645,7 @@ mod tests {
             dock_running: true,
             main_running: false,
             dock_pipe_name: pipe.clone(),
+            directlook_pipe_name: directlook_pipe.clone(),
             part_failures: Default::default(),
         };
 
@@ -634,7 +657,14 @@ mod tests {
             messages.recv_timeout(Duration::from_secs(2)).unwrap(),
             b"reload\n"
         );
+        assert_eq!(
+            directlook_messages
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            b"\x01dl:reload\n"
+        );
         server.join().unwrap();
+        directlook_server.join().unwrap();
 
         let settings = std::fs::read_to_string(&settings_path).unwrap();
         assert!(settings.contains("theme_folder = \"CoreDesk\""));
@@ -672,6 +702,7 @@ mod tests {
             dock_running: false,
             main_running: true,
             dock_pipe_name: String::new(),
+            directlook_pipe_name: String::new(),
             part_failures: Default::default(),
         };
         let mut cfg = config();
@@ -715,6 +746,7 @@ mod tests {
             dock_running: true,
             main_running: false,
             dock_pipe_name: pipe.clone(),
+            directlook_pipe_name: String::new(),
             part_failures: Default::default(),
         };
         let mut changed = config();
@@ -776,6 +808,7 @@ mod tests {
             dock_running: false,
             main_running: false,
             dock_pipe_name: String::new(),
+            directlook_pipe_name: String::new(),
             part_failures: Default::default(),
         };
         let mut cfg = config();
