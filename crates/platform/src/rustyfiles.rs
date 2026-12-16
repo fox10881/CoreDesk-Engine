@@ -31,6 +31,8 @@ pub struct Scan {
     pub settings: RustyfilesSettings,
     pub themes_dir: PathBuf,
     pub dock_running: bool,
+    /// The exact pipe this scan answered on; reloads must return to the same isolated instance.
+    pub dock_pipe_name: String,
     /// Parts the running dock itself reports as failed in `dock-parts.txt`.
     pub part_failures: BTreeSet<RustyfilesPart>,
 }
@@ -221,6 +223,7 @@ fn scan_at(config: &Path, pipe_name: &str) -> Scan {
         settings,
         themes_dir: config.join("themes"),
         dock_running,
+        dock_pipe_name: pipe_name.to_string(),
         part_failures,
     }
 }

@@ -191,7 +191,11 @@ fn cleanup_live_wallpaper(config: &BridgeConfig) {
     let scan = coredesk_platform::rustyfiles::scan();
     let outcome = synchronize(&scan, &cleanup);
     if outcome.settings_changed {
-        let _ = coredesk_platform::rustyfiles::send_dock_command("reload", PIPE_TIMEOUT);
+        let _ = coredesk_platform::rustyfiles::send_pipe_command(
+            &scan.dock_pipe_name,
+            "reload",
+            PIPE_TIMEOUT,
+        );
     }
 }
 
@@ -335,7 +339,11 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
         let Some(_lock) = coredesk_platform::rustyfiles::lock_settings(&scan.settings_path, 1000)
         else {
             if theme_written && scan.dock_running {
-                let _ = coredesk_platform::rustyfiles::send_dock_command("reload", PIPE_TIMEOUT);
+                let _ = coredesk_platform::rustyfiles::send_pipe_command(
+                    &scan.dock_pipe_name,
+                    "reload",
+                    PIPE_TIMEOUT,
+                );
             }
             return SyncOutcome {
                 settings,
@@ -384,7 +392,11 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
 
     let mut restart_required = false;
     if (settings_changed || theme_written) && scan.dock_running {
-        match coredesk_platform::rustyfiles::send_dock_command("reload", PIPE_TIMEOUT) {
+        match coredesk_platform::rustyfiles::send_pipe_command(
+            &scan.dock_pipe_name,
+            "reload",
+            PIPE_TIMEOUT,
+        ) {
             Ok(true) => {}
             Ok(false) => restart_required = true,
             Err(e) => {
