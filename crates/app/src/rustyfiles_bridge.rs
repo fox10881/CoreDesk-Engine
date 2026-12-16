@@ -122,6 +122,7 @@ pub fn take_latest() -> Option<RustyfilesObservation> {
 
 fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<BridgeControl>) {
     let mut last: Option<RustyfilesObservation> = None;
+    let mut restart_latch = false;
     let mut wait = Duration::ZERO;
     loop {
         match rx.recv_timeout(wait) {
@@ -151,7 +152,7 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
         // a one-off fault (a malformed settings file, a transient pipe state) from becoming
         // the end of the integration, and the log keeps a repeating one visible.
         let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            poll_once(control_hwnd, &config, &mut last);
+            poll_once(control_hwnd, &config, &mut last, &mut restart_latch);
         }));
         if round.is_err() {
             tracing::error!("rustyfiles bridge poll panicked; continuing");
@@ -159,7 +160,28 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
     }
 }
 
-fn poll_once(control_hwnd: isize, config: &BridgeConfig, last: &mut Option<RustyfilesObservation>) {
+/// Only the poll that actually writes the theme or fails a dock reload raises
+/// `required_now`, but the processes that started before the write keep showing the stale
+/// theme until they exit. The notice therefore stays latched while either one runs; once
+/// both are gone the next start reads fresh files and the notice can go.
+fn latched_restart_required(
+    previous: bool,
+    main_running: bool,
+    dock_running: bool,
+    required_now: bool,
+) -> bool {
+    if !main_running && !dock_running {
+        return false;
+    }
+    previous || required_now
+}
+
+fn poll_once(
+    control_hwnd: isize,
+    config: &BridgeConfig,
+    last: &mut Option<RustyfilesObservation>,
+    restart_latch: &mut bool,
+) {
     let scan = coredesk_platform::rustyfiles::scan();
     let sync = synchronize(&scan, config);
     let settings = sync.settings.as_ref().unwrap_or(&scan.settings);
@@ -170,7 +192,14 @@ fn poll_once(control_hwnd: isize, config: &BridgeConfig, last: &mut Option<Rusty
     )
     .into_iter()
     .collect();
-    let color_sync = sync.color_sync;
+    let mut color_sync = sync.color_sync;
+    *restart_latch = latched_restart_required(
+        *restart_latch,
+        scan.main_running,
+        scan.dock_running,
+        color_sync.restart_required,
+    );
+    color_sync.restart_required = *restart_latch;
     let observation = RustyfilesObservation {
         installed: scan.installed,
         settings_present: scan.settings_present,
@@ -187,6 +216,14 @@ fn poll_once(control_hwnd: isize, config: &BridgeConfig, last: &mut Option<Rusty
         error: sync.error,
     };
     if last.as_ref() != Some(&observation) {
+        tracing::info!(
+            installed = observation.installed,
+            dock_running = observation.dock_running,
+            conflicts = ?observation.conflicts,
+            catching = observation.catching_explorer,
+            error = ?observation.error,
+            "rustyfiles observation changed"
+        );
         publish(control_hwnd, observation.clone());
         *last = Some(observation);
     }
@@ -960,5 +997,26 @@ mod tests {
             "{}",
             patch.text
         );
+    }
+
+    #[test]
+    fn the_restart_notice_stays_latched_while_a_stale_process_runs() {
+        // The poll that writes the theme is the only one whose `required_now` is true; the
+        // notice must survive every later poll for as long as a process that started before
+        // the write is still around.
+        assert!(latched_restart_required(false, true, false, true));
+        assert!(
+            latched_restart_required(true, true, false, false),
+            "the poll after the write must not clear the notice"
+        );
+        assert!(
+            latched_restart_required(true, false, true, false),
+            "a surviving dock can still show the stale theme"
+        );
+        assert!(
+            !latched_restart_required(true, false, false, false),
+            "once every process is gone the next start reads fresh files"
+        );
+        assert!(!latched_restart_required(false, true, true, false));
     }
 }
