@@ -36,6 +36,7 @@ mod notice;
 mod peek;
 mod peek_search;
 mod rename;
+mod rustyfiles_bridge;
 mod settings_host;
 mod shadow;
 mod share_log;

@@ -186,6 +186,10 @@ pub struct DesktopAnchor {
     retry_step: usize,
     _hook: Option<WinEventHook>,
     quick: QuickHide,
+    /// A shell-integration owner (currently rustyfiles' desktop cover) has temporary custody
+    /// of the desktop surface. Unlike quick hide this ignores quick-hide exclusions: every
+    /// interactive fence must yield, while click-through desktop surfaces manage themselves.
+    compat_hidden: bool,
     icons: DesktopIcons,
     pub quick_hide_enabled: bool,
     /// Optional test script driven by TIMER_TEST on the sentinel window.
@@ -325,6 +329,7 @@ impl DesktopAnchor {
             retry_step: 0,
             _hook: hook,
             quick: QuickHide::default(),
+            compat_hidden: false,
             icons: DesktopIcons::new(),
             quick_hide_enabled,
             test_hook: None,
@@ -761,8 +766,7 @@ impl DesktopAnchor {
                         continue;
                     }
                     // One that quick hide is still fading out is visible until the fade ends.
-                    let quick_hidden =
-                        s.quick.fences_hidden && !s.quick_hide_excluded.contains(&(f.0 as isize));
+                    let quick_hidden = s.fence_hidden(f);
                     if !desktop::is_visible(f) || quick_hidden {
                         // Quick-hidden: fade it in for the peek (its shadow follows on its own).
                         set_fence_visible(f, shadow, true);
@@ -844,7 +848,7 @@ impl DesktopAnchor {
                     tracing::info!(hwnd = ?w, "fence was cloaked; uncloaking");
                     let _ = desktop::set_cloak(w, false);
                 }
-                if (!desktop::is_visible(w) || desktop::is_iconic(w)) && !self.quick.fences_hidden {
+                if (!desktop::is_visible(w) || desktop::is_iconic(w)) && !self.fence_hidden(w) {
                     tracing::info!(hwnd = ?w, "fence hidden/minimized; showing");
                     desktop::show_no_activate(w);
                 }
@@ -939,7 +943,7 @@ impl DesktopAnchor {
             self.emit_marquee(MarqueeEvent::Pressed { additive: false });
             return false;
         }
-        if !self.quick.fences_hidden {
+        if !self.quick.fences_hidden && !self.compat_hidden {
             self.quick.marquee_origin = Some(pt);
             self.quick.marquee_live = false;
             self.quick.marquee_last = None;
@@ -1014,6 +1018,58 @@ impl DesktopAnchor {
         self.quick.fences_hidden
     }
 
+    fn fence_hidden(&self, hwnd: HWND) -> bool {
+        self.compat_hidden
+            || (self.quick.fences_hidden && !self.quick_hide_excluded.contains(&(hwnd.0 as isize)))
+    }
+
+    /// Whether another shell surface currently has custody of interactive fences.
+    pub fn compat_hidden(&self) -> bool {
+        self.compat_hidden
+    }
+
+    /// Hides/shows the interactive fence layer for a temporary shell-ownership conflict.
+    /// Quick-hide state is preserved underneath: when the conflict ends, fences return to
+    /// exactly the visibility the user had chosen. Desktop surfaces (effects, marquee,
+    /// widgets) are not touched here — their owners decide whether they conflict.
+    pub fn set_compat_hidden(&mut self, hidden: bool) {
+        if hidden == self.compat_hidden {
+            return;
+        }
+        self.compat_hidden = hidden;
+        for (w, shadow) in self.fences.clone() {
+            if self.desktop_surfaces.contains(&(w.0 as isize)) {
+                continue;
+            }
+            let show = !self.fence_hidden(w);
+            set_fence_visible(w, shadow, show);
+        }
+        if !hidden {
+            self.peek_shown.clear();
+            self.reanchor("compatibility hold released");
+        }
+        tracing::info!(
+            hidden,
+            count = self.fences.len(),
+            "fence visibility follows shell compatibility"
+        );
+    }
+
+    /// Reapplies the compatibility hold to windows created or explicitly shown while it is
+    /// active. Quick hide is deliberately not part of this: user-facing creation flows may
+    /// reveal a new fence as their confirmation, while a third-party shell surface never
+    /// loses custody just because a window was created.
+    pub fn enforce_compat_hidden(&mut self) {
+        if !self.compat_hidden {
+            return;
+        }
+        for (w, shadow) in self.fences.clone() {
+            if !self.desktop_surfaces.contains(&(w.0 as isize)) {
+                set_fence_visible(w, shadow, false);
+            }
+        }
+    }
+
     /// Marks a fence as exempt from quick hide (Fences "排除出快速隐藏").
     pub fn set_quick_hide_excluded(&mut self, hwnd: HWND, excluded: bool) {
         if excluded {
@@ -1027,10 +1083,7 @@ impl DesktopAnchor {
         let hide = !self.quick.fences_hidden;
         self.quick.fences_hidden = hide;
         for (w, shadow) in self.fences.clone() {
-            if self.quick_hide_excluded.contains(&(w.0 as isize)) {
-                continue;
-            }
-            set_fence_visible(w, shadow, !hide);
+            set_fence_visible(w, shadow, !self.fence_hidden(w));
         }
         if !hide {
             // Shown during a peek: ending it must not hide them again.

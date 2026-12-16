@@ -260,6 +260,15 @@ impl App {
         if self.fences.is_empty() {
             return;
         }
+        if self
+            .anchor
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.compat_hidden())
+        {
+            tracing::info!("peek declined: another shell surface owns the desktop");
+            return;
+        }
         let dim = self.state.config.settings.peek.dim;
         let overlay = match PeekOverlay::show(
             &self.peek_class,

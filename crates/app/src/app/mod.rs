@@ -2,10 +2,10 @@
 
 use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode};
 use crate::commands::{
-    Command, CommandQueue, TransferMode, WM_APP_CLOCK_PROBE, WM_APP_COMMAND, WM_APP_FRAME,
-    WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER, WM_APP_MEDIA_PROBE, WM_APP_PEEK_FOCUSED,
-    WM_APP_PREWARM_DONE, WM_APP_SHELL_CHANGED, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK,
-    WM_APP_TRAY, WM_APP_VIZ_PROBE, WM_APP_WALLPAPER,
+    Command, CommandQueue, TransferMode, WM_APP_CLOCK_PROBE, WM_APP_COMMAND, WM_APP_COMPAT,
+    WM_APP_FRAME, WM_APP_FS_CHANGED, WM_APP_LIVE_WALLPAPER, WM_APP_MEDIA_PROBE,
+    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SHELL_CHANGED, WM_APP_STARTUP_BACKDROPS,
+    WM_APP_STARTUP_TASK, WM_APP_TRAY, WM_APP_VIZ_PROBE, WM_APP_WALLPAPER,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -54,6 +54,7 @@ use std::time::{Duration, Instant};
 use windows_core::Result;
 
 mod arrange;
+mod compat;
 mod dnd;
 mod feedback;
 mod fence_options;
@@ -290,6 +291,10 @@ pub struct App {
     ipc_event_state: Option<ipc::EventState>,
     /// `COREDESK_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
+    /// rustyfiles coexistence state: the latest worker observation and the runtime-only set
+    /// of CoreDesk surfaces currently paused because rustyfiles owns that shell area.
+    rustyfiles: compat::RustyfilesCompat,
+    rustyfiles_bridge: Option<crate::rustyfiles_bridge::RustyfilesBridge>,
     settings: Option<SettingsHost>,
     /// The dedicated ExplorerBlurMica customization window (singleton — the
     /// settings card's 高级设置 button opens or foregrounds it).
@@ -711,6 +716,16 @@ impl App {
                                 && let Some(app) = guard.as_ref()
                             {
                                 app.push_media_info(&json);
+                            }
+                            Some(0)
+                        }
+                        WM_APP_COMPAT => {
+                            // The worker only publishes facts; the App applies shell-feature
+                            // transitions here, outside every window handler and file/pipe call.
+                            if let Ok(mut guard) = cell.try_borrow_mut()
+                                && let Some(app) = guard.as_mut()
+                            {
+                                app.on_rustyfiles_compat();
                             }
                             Some(0)
                         }
@@ -1432,6 +1447,8 @@ impl App {
             ipc_subscribers: Vec::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
+            rustyfiles: compat::RustyfilesCompat::default(),
+            rustyfiles_bridge: None,
             settings: None,
             fe_glass: None,
             clock: None,
@@ -1534,6 +1551,10 @@ impl App {
             last_theme_meta: None,
             theme_dirty: std::cell::Cell::new(false),
         };
+        // Start the compatibility observer before any shell surface is armed: if rustyfiles
+        // already owns the desktop/taskbar, the first observation can pause them within one
+        // short poll instead of after a user-visible conflict.
+        app.start_rustyfiles_bridge();
         app.sync_video_wallpaper();
         // Restores a previously armed clock widget (a no-op while the
         // style is ""/"none").
@@ -2594,6 +2615,7 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        self.stop_rustyfiles_bridge();
         self.end_peek_now();
         self.video_swap = None; // the worker self-disposes on the stale epoch
         self.video_transcode = None;

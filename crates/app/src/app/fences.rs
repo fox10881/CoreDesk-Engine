@@ -157,6 +157,9 @@ impl App {
                 w.show(true);
             }
         }
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.enforce_compat_hidden();
+        }
         self.refresh_desktop();
         self.push_settings_state();
     }

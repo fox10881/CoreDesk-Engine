@@ -982,6 +982,13 @@ impl App {
     /// strip on the taskbar's left band. Called from `apply_settings`' diff
     /// and once at startup.
     pub(super) fn apply_taskbar_widget_style(&mut self, style: &str) {
+        if self.rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Taskbar) {
+            if let Some(h) = &self.taskbar_widget {
+                h.close();
+            }
+            self.perf = None;
+            return;
+        }
         let s = style.trim();
         if s.is_empty() || s == "none" {
             if let Some(h) = &self.taskbar_widget {
@@ -1196,6 +1203,14 @@ impl App {
         let Some(host) = &self.effects else {
             return;
         };
+        if self.rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Desktop) {
+            host.set_spectrum(None);
+            host.close();
+            if self.visualizer_host.is_none() {
+                self.visualizer = None;
+            }
+            return;
+        }
         host.set_eco_mode(s.eco_mode);
         // Audio-reactive `le_*` effects draw from the visualizer engine's
         // shared spectrum: arm WASAPI capture even with no widget shown, and
@@ -1586,6 +1601,7 @@ impl App {
             "themeMode": if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
             "accent": accent,
             "update": self.update_json(),
+            "rustyfiles": self.rustyfiles_status_json(),
             "peekHotkey": self.peek_hotkey_json(),
             "themeDirty": self.theme_dirty.get(),
             // Start Menu Style dropdown: only {id, label} reach the page — the
@@ -2414,10 +2430,18 @@ impl App {
         }
         if new.start_menu_style != old.start_menu_style {
             // The dropdown only offers catalog ids; an unknown id here means a
-            // hand-edited patchSettings — same treatment as a failed write.
+            // hand-edited patchSettings — same treatment as a failed write. A rustyfiles
+            // Start ownership conflict stores the user's new choice but applies stock meanwhile.
             let id = new.start_menu_style.as_str();
+            let effective = if self
+                .rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::StartMenu)
+            {
+                ""
+            } else {
+                id
+            };
             let applied = coredesk_core::start_menu_themes::is_style_id(id)
-                && coredesk_platform::start_menu::apply_start_menu_theme(id);
+                && coredesk_platform::start_menu::apply_start_menu_theme(effective);
             if !applied {
                 new.start_menu_style.clone_from(&old.start_menu_style);
                 self.settings_error(coredesk_core::i18n::text(
@@ -2427,8 +2451,15 @@ impl App {
         }
         if new.taskbar_style != old.taskbar_style {
             let id = new.taskbar_style.as_str();
+            let effective = if self
+                .rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Taskbar)
+            {
+                ""
+            } else {
+                id
+            };
             let applied = coredesk_core::taskbar_themes::is_style_id(id)
-                && coredesk_platform::taskbar_styler::apply(id);
+                && coredesk_platform::taskbar_styler::apply(effective);
             if !applied {
                 new.taskbar_style.clone_from(&old.taskbar_style);
                 self.settings_error(coredesk_core::i18n::text(
@@ -2438,8 +2469,15 @@ impl App {
         }
         if new.notification_center_style != old.notification_center_style {
             let id = new.notification_center_style.as_str();
+            let effective = if self.rustyfiles_yielded(
+                coredesk_core::rustyfiles::RustyfilesConflict::NotificationCenter,
+            ) {
+                ""
+            } else {
+                id
+            };
             let applied = coredesk_core::notification_center_themes::is_style_id(id)
-                && coredesk_platform::notification_center::apply(id);
+                && coredesk_platform::notification_center::apply(effective);
             if !applied {
                 new.notification_center_style
                     .clone_from(&old.notification_center_style);
@@ -2768,6 +2806,7 @@ impl App {
             self.retranscode_video_for_cap();
         }
         self.sync_video_wallpaper();
+        self.sync_rustyfiles_bridge_config();
         self.push_settings_state();
     }
 
@@ -2914,6 +2953,10 @@ impl App {
     /// and `start`'s first-frame wait are seconds-class calls the UI thread
     /// never pays for; `poll_video_swap` installs the result when it lands.
     pub(super) fn sync_video_wallpaper(&mut self) {
+        if self.compat_video_suspended() {
+            self.suspend_video_wallpaper_runtime();
+            return;
+        }
         self.poll_video_transcode();
         self.poll_video_swap();
         // A pick's transcode is still running — nothing plays until it lands
@@ -2985,6 +3028,19 @@ impl App {
         self.video_transcode = None;
         self.pending_video_toast = false;
         self.video_start_failures = 0;
+    }
+
+    /// Stops only the runtime video pieces for a compatibility hold. The configured path and
+    /// the user's static-wallpaper baseline semantics stay intact, so releasing the hold is a
+    /// resume rather than a loss of wallpaper intent.
+    fn suspend_video_wallpaper_runtime(&mut self) {
+        if self.video_swap.is_some() || self.video_transcode.is_some() {
+            self.invalidate_video_swap();
+        }
+        if let Some(p) = self.wmf_player.take() {
+            reap_video_player(p);
+        }
+        self.static_under_video = None;
     }
 
     /// Installs a finished swap when it still matches the config. Runs off the
@@ -3138,6 +3194,10 @@ impl App {
     /// recovers without a settings round-trip. Failures stay quiet: a shell that
     /// is mid-boot retries on the next poll.
     pub(super) fn ensure_video_wallpaper(&mut self) {
+        if self.compat_video_suspended() {
+            self.suspend_video_wallpaper_runtime();
+            return;
+        }
         self.poll_video_transcode();
         self.poll_video_swap();
         // Transcode in flight — the player starts once the path flips.

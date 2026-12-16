@@ -53,6 +53,8 @@ pub const WM_APP_VIZ_PROBE: u32 = msg::WM_APP + 19;
 /// The GSMTC media worker parked a changed now-playing payload; `lparam` is
 /// the `media::take` token (a queue index, not a box pointer).
 pub const WM_APP_MEDIA_PROBE: u32 = msg::WM_APP + 20;
+/// The rustyfiles bridge parked a changed observation in its latest-state slot.
+pub const WM_APP_COMPAT: u32 = msg::WM_APP + 21;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).
