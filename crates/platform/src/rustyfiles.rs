@@ -1,0 +1,316 @@
+//! Windows-side discovery and careful file interop for rustyfiles.
+//!
+//! rustyfiles has no supported live external theme API. The safe interop surface is therefore
+//! narrow and explicit: read its documented settings file, write generated files only under its
+//! theme folder, serialize settings writes through the same named mutex its own writer uses,
+//! and ask the Dock process to reload through its documented newline command pipe.
+
+use crate::bindings::{CloseHandle, CreateMutexW, HANDLE, WaitForSingleObject};
+use crate::wide::to_wide;
+use coredesk_core::rustyfiles::RustyfilesSettings;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+windows_core::link!("kernel32.dll" "system" fn ReleaseMutex(hhandle: HANDLE) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn ProcessIdToSessionId(dwprocessid: u32, psessionid: *mut u32) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetCurrentProcessId() -> u32);
+
+const WAIT_OBJECT_ZERO: u32 = 0;
+const ERROR_PIPE_BUSY: i32 = 231;
+
+/// One read of the externally visible rustyfiles world.
+#[derive(Clone, Debug)]
+pub struct Scan {
+    pub installed: bool,
+    pub settings_path: PathBuf,
+    pub settings_present: bool,
+    pub settings_read: bool,
+    pub settings_text: String,
+    pub settings: RustyfilesSettings,
+    pub themes_dir: PathBuf,
+    pub dock_running: bool,
+}
+
+/// rustyfiles' roaming configuration directory for the standard install. The environment
+/// override is for isolated CoreDesk integration tests, matching rustyfiles' own portable-test
+/// variable without confusing the two names.
+pub fn config_dir() -> Option<PathBuf> {
+    if let Some(shared_test) = std::env::var_os("RUSTYFILES_CONFIG_DIR") {
+        return Some(PathBuf::from(shared_test));
+    }
+    if let Some(test) = std::env::var_os("COREDESK_RUSTYFILES_CONFIG_DIR") {
+        return Some(PathBuf::from(test));
+    }
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("rustyfiles"))
+}
+
+pub fn local_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rustyfiles"))
+}
+
+pub fn settings_path() -> Option<PathBuf> {
+    Some(config_dir()?.join("settings.toml"))
+}
+
+pub fn installed_exe_path() -> Option<PathBuf> {
+    Some(local_dir()?.join("current").join("rustyfiles.exe"))
+}
+
+/// FNV-1a over the lowercase UTF-8 path, exactly rustyfiles' `config_tag` algorithm.
+pub fn config_tag(path: &Path) -> u32 {
+    let lower = path.to_string_lossy().to_lowercase();
+    let mut hash = 2_166_136_261u32;
+    for b in lower.as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash
+}
+
+fn current_session() -> u32 {
+    let mut session = 0;
+    // SAFETY: plain FFI calls; `session` is a valid out-pointer.
+    unsafe {
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut session).0 == 0 {
+            0
+        } else {
+            session
+        }
+    }
+}
+
+/// Dock command pipe name for this user/config/session. rustyfiles deliberately does not
+/// authenticate this pipe beyond the user's own session; CoreDesk only sends the documented
+/// `ping`/`reload` commands and never uses it as a trusted channel.
+pub fn dock_pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let mut name = format!(r"\\.\pipe\rustyfiles-dock-{user}");
+    if let Some(config) = config_dir()
+        && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some()
+    {
+        // A custom config in this process normally means an isolated integration test. The
+        // standard install has no suffix.
+        name.push_str(&format!("-{:x}", config_tag(&config)));
+    }
+    let session = current_session();
+    if session > 1 {
+        name.push_str(&format!("-s{session}"));
+    }
+    name
+}
+
+fn write_pipe_once(name: &str, command: &str) -> std::io::Result<()> {
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(name)?;
+    pipe.write_all(command.as_bytes())?;
+    pipe.write_all(b"\n")?;
+    pipe.flush()
+}
+
+/// Sends one newline command to the dock pipe, briefly waiting out `ERROR_PIPE_BUSY` just as
+/// rustyfiles' own client helper does. `Ok(false)` means no pipe exists.
+pub fn send_dock_command(command: &str, timeout: std::time::Duration) -> std::io::Result<bool> {
+    let name = dock_pipe_name();
+    let started = std::time::Instant::now();
+    loop {
+        match write_pipe_once(&name, command) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                if started.elapsed() >= timeout {
+                    return Ok(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn dock_running() -> bool {
+    send_dock_command("ping", std::time::Duration::from_millis(500)).unwrap_or(false)
+}
+
+pub fn scan() -> Scan {
+    let settings_path = settings_path().unwrap_or_else(|| PathBuf::from("settings.toml"));
+    let read = std::fs::read_to_string(&settings_path);
+    let settings_present = settings_path.is_file();
+    let settings_read = read.is_ok();
+    let settings_text = read.unwrap_or_default();
+    let settings = if settings_read {
+        coredesk_core::rustyfiles::parse_settings(&settings_text)
+    } else {
+        RustyfilesSettings::default()
+    };
+    let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
+    let installed_exe = installed_exe_path().is_some_and(|p| p.is_file());
+    let dock_running = dock_running();
+    Scan {
+        installed: installed_exe || settings_present || dock_running,
+        settings_path,
+        settings_present,
+        settings_read,
+        settings_text,
+        settings,
+        themes_dir: config.join("themes"),
+        dock_running,
+    }
+}
+
+/// Atomically replaces a small text file by writing a sibling temporary file and renaming it.
+/// The temporary file is in the same directory, as atomic renames require on Windows volumes.
+pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let unique = format!(
+        "{}.coredesk-{}-{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let temp = path.with_file_name(unique);
+    std::fs::write(&temp, text)?;
+    match std::fs::rename(&temp, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+/// Keeps one untouched pre-CoreDesk copy next to rustyfiles' settings before the first write.
+pub fn backup_settings_once(settings_path: &Path) -> std::io::Result<()> {
+    let backup = settings_path.with_file_name("settings.toml.coredesk-backup");
+    if settings_path.is_file() && !backup.exists() {
+        std::fs::copy(settings_path, backup)?;
+    }
+    Ok(())
+}
+
+struct SettingsMutex(HANDLE, bool);
+
+impl Drop for SettingsMutex {
+    fn drop(&mut self) {
+        // SAFETY: the handle was created by CreateMutexW and is owned here. Release is needed
+        // only when WaitForSingleObject acquired it.
+        unsafe {
+            if self.1 {
+                let _ = ReleaseMutex(self.0);
+            }
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Serializes with rustyfiles' own settings writer. The name is the same documented local
+/// mutex: `Local\rustyfiles-settings-<fnv1a(lowercase settings path)>`.
+pub struct SettingsLock {
+    _mutex: SettingsMutex,
+}
+
+pub fn lock_settings(settings_path: &Path, timeout_ms: u32) -> Option<SettingsLock> {
+    let name = format!(r"Local\rustyfiles-settings-{:x}", config_tag(settings_path));
+    let wide = to_wide(&name);
+    // SAFETY: plain FFI calls. The mutex handle is owned by the guard and closed in Drop.
+    let handle = unsafe { CreateMutexW(None, false, windows_core::PCWSTR(wide.as_ptr())) };
+    if handle.0.is_null() {
+        return None;
+    }
+    // SAFETY: `handle` is a live mutex handle owned above.
+    let acquired = unsafe { WaitForSingleObject(handle, timeout_ms) } == WAIT_OBJECT_ZERO;
+    if !acquired {
+        // SAFETY: owned handle, never acquired.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return None;
+    }
+    Some(SettingsLock {
+        _mutex: SettingsMutex(handle, true),
+    })
+}
+
+/// Writes the generated theme only when its bytes actually change. Returns whether it wrote.
+pub fn write_theme_if_changed(themes_dir: &Path, theme_toml: &str) -> std::io::Result<bool> {
+    let path = themes_dir
+        .join(coredesk_core::rustyfiles::THEME_NAME)
+        .join("theme.toml");
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(theme_toml) {
+        return Ok(false);
+    }
+    atomic_write(&path, theme_toml)?;
+    Ok(true)
+}
+
+pub fn theme_file_path(themes_dir: &Path) -> PathBuf {
+    themes_dir
+        .join(coredesk_core::rustyfiles::THEME_NAME)
+        .join("theme.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "coredesk-rustyfiles-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn config_tag_matches_rustyfiles_fnv1a_contract() {
+        assert_eq!(config_tag(Path::new(r"c:\test\settings.toml")), 0xe4140a0d);
+    }
+
+    #[test]
+    fn atomic_write_replaces_an_existing_file() {
+        let dir = temp_dir("atomic");
+        let file = dir.join("settings.toml");
+        atomic_write(&file, "one = 1\n").unwrap();
+        atomic_write(&file, "one = 2\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one = 2\n");
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+                .count(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_write_is_idempotent() {
+        let dir = temp_dir("theme");
+        assert!(write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000078\"\n").unwrap());
+        assert!(!write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000078\"\n").unwrap());
+        assert!(write_theme_if_changed(&dir, "[dark]\nwindow_bg = \"00000079\"\n").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_mutex_can_be_acquired_and_reacquired() {
+        let dir = temp_dir("lock");
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "a = true\n").unwrap();
+        {
+            let _guard = lock_settings(&file, 500).expect("first lock");
+        }
+        assert!(
+            lock_settings(&file, 500).is_some(),
+            "released lock reacquires"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
