@@ -3699,6 +3699,24 @@ mod tests {
     static PIPELINE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn scan_out_adapter_matches_primary_monitor_luid() {
+        let Some(monitor) = crate::monitors::enumerate().into_iter().find(|m| m.primary) else {
+            return;
+        };
+        let Some((low, high)) = crate::monitors::scan_out_adapter_luid(monitor.handle) else {
+            return;
+        };
+        let adapter = scan_out_adapter().expect("scan-out adapter");
+        let mut desc = DXGI_ADAPTER_DESC::default();
+        assert!(
+            unsafe { adapter.GetDesc(&mut desc) }.is_ok(),
+            "adapter desc"
+        );
+        assert_eq!(desc.AdapterLuid.LowPart, low);
+        assert_eq!(desc.AdapterLuid.HighPart, high);
+    }
+
+    #[test]
     fn jpeg_encoder_produces_valid_jfif_bytes() {
         let width = 32u32;
         let height = 18u32;
