@@ -187,27 +187,32 @@ fn scan_out_adapter() -> Option<IDXGIAdapter> {
             .and_then(|| windows_core::imp::Type::from_abi(result__))
             .ok()?
     };
-    // `EnumAdapters` isn't generated in the bindings — its vtable slot still
-    // holds the real COM function pointer, so invoke it by signature. Slot
-    // index 7 = IUnknown(3) + IDXGIObject(4) prefix. The returned
-    // `IDXGIAdapter` is a transparent wrapper over the raw pointer.
+    // `EnumAdapters` has no typed wrapper in the generated bindings and its
+    // vtable field is private, so read the slot through the vtable pointer.
+    // Cast the reference itself — indexing from the address of the reference
+    // reads stack memory instead of the COM vtable.
     type EnumAdaptersFn = unsafe extern "system" fn(
         *mut core::ffi::c_void,
         u32,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT;
-    let vt = windows_core::Interface::vtable(&factory);
-    let enum_adapters: EnumAdaptersFn =
-        unsafe { core::mem::transmute(*((&vt as *const _ as *const usize).add(7))) };
+    const ENUM_ADAPTERS_SLOT: isize = 7; // IUnknown(3) + IDXGIObject(4)
+    let vt = windows_core::Interface::vtable(&factory) as *const _ as *const usize;
+    let enum_adapters_raw = unsafe { *vt.offset(ENUM_ADAPTERS_SLOT) };
+    if enum_adapters_raw == 0 {
+        return None;
+    }
+    let enum_adapters: EnumAdaptersFn = unsafe { core::mem::transmute(enum_adapters_raw) };
     unsafe {
         for i in 0.. {
             let mut raw = core::ptr::null_mut();
-            if enum_adapters(windows_core::Interface::as_raw(&factory), i, &mut raw)
-                != windows_core::HRESULT(0)
-            {
+            if !enum_adapters(windows_core::Interface::as_raw(&factory), i, &mut raw).is_ok() {
                 break;
             }
-            let adapter: IDXGIAdapter = windows_core::Interface::from_raw(raw);
+            let adapter: IDXGIAdapter = match windows_core::imp::Type::from_abi(raw) {
+                Ok(adapter) => adapter,
+                Err(_) => continue,
+            };
             let mut desc = DXGI_ADAPTER_DESC::default();
             if adapter.GetDesc(&mut desc).is_ok()
                 && desc.AdapterLuid.LowPart == low
