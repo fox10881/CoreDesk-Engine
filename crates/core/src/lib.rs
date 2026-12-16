@@ -13,6 +13,8 @@ pub mod i18n;
 pub mod model;
 pub mod notification_center_themes;
 pub mod rules;
+pub mod rustyfiles;
+pub mod rustyfiles_theme;
 pub mod start_menu_themes;
 pub mod styles_fs;
 pub mod taskbar_themes;
