@@ -586,12 +586,15 @@ impl App {
             // described the old setup — never trust a path a foreign file carried.
             new_settings.active_theme_path = None;
         } else {
-            // Language and hardware performance settings are global user preferences,
-            // not theme data: applying or re-fitting a `.cde` never changes them.
+            // Language, hardware performance and third-party cooperation settings are
+            // global user preferences, not theme data: applying or re-fitting a `.cde`
+            // never changes them.
             new_settings.language = old_settings.language;
             new_settings.eco_mode = old_settings.eco_mode;
             new_settings.eco_banner_dismissed = old_settings.eco_banner_dismissed;
             new_settings.wallpaper_res_cap = old_settings.wallpaper_res_cap.clone();
+            new_settings.rustyfiles_integration = old_settings.rustyfiles_integration;
+            new_settings.rustyfiles_color_sync = old_settings.rustyfiles_color_sync;
         }
         self.sync_desktop_if_available("config adopted");
         // `.cde` manifests bind fence contents to this desktop's actual files (names that

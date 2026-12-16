@@ -224,6 +224,14 @@ pub struct Settings {
     /// EBM `[dark]` RGBA blend color (`#AARRGGBB`) used in dark mode.
     #[serde(default = "fe_dark_rgba_default")]
     pub fe_dark_rgba: String,
+    /// Cooperate with a running rustyfiles Dock: pause only the CoreDesk surface it owns and
+    /// resume it when the Dock withdraws. Runtime pause state is never persisted here.
+    #[serde(default = "default_true")]
+    pub rustyfiles_integration: bool,
+    /// Write CoreDesk's Explorer glass colors into a generated rustyfiles theme and select it.
+    /// Off by default because it intentionally changes a third-party app's settings file.
+    #[serde(default)]
+    pub rustyfiles_color_sync: bool,
     /// Background fit mode for bundled theme assets: `false` = strict Cover (a
     /// uniform scale fills the screen, the overflowing axis crops); `true` =
     /// strict Contain (the whole frame centered and uncropped, the leftover
@@ -1014,6 +1022,8 @@ impl Default for Settings {
             fe_show_line: false,
             fe_light_rgba: "#A0DCDCDC".to_string(),
             fe_dark_rgba: "#78000000".to_string(),
+            rustyfiles_integration: true,
+            rustyfiles_color_sync: false,
             contain_background: false,
             stretch_tolerance_pct: 0,
             active_theme_path: None,
@@ -4042,6 +4052,24 @@ mod tests {
         w.sanitize();
         assert!(!w.elements.contains_key("title"));
         assert_eq!(w.elements["time"].scale, Some(4.0));
+    }
+
+    #[test]
+    fn rustyfiles_compatibility_defaults_are_safe_and_roundtrip() {
+        let s = Settings::default();
+        assert!(
+            s.rustyfiles_integration,
+            "yielding is safe when rustyfiles is absent"
+        );
+        assert!(!s.rustyfiles_color_sync, "third-party settings are opt-in");
+        let mut v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["rustyfilesIntegration"], true);
+        assert_eq!(v["rustyfilesColorSync"], false);
+        v.as_object_mut().unwrap().remove("rustyfilesIntegration");
+        v.as_object_mut().unwrap().remove("rustyfilesColorSync");
+        let older: Settings = serde_json::from_value(v).unwrap();
+        assert!(older.rustyfiles_integration);
+        assert!(!older.rustyfiles_color_sync);
     }
 
     #[test]
