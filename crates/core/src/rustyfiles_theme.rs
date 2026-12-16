@@ -34,11 +34,11 @@ fn parse_argb(text: &str) -> Option<Rgba> {
 }
 
 fn rrggbbaa(r: u8, g: u8, b: u8, a: u8) -> String {
-    format!("{r:02X}{g:02X}{b:02X}{a:02X}")
+    format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
 }
 
 fn rgb_hex(r: u8, g: u8, b: u8) -> String {
-    format!("{r:02X}{g:02X}{b:02X}")
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 fn mix_channel(a: u8, b: u8, t: f32) -> u8 {
@@ -258,6 +258,9 @@ fn write_table(out: &mut String, name: &str, entries: Vec<(&'static str, String)
     for (key, value) in entries {
         out.push_str(key);
         out.push_str(" = \"");
+        if !value.starts_with('#') {
+            out.push('#');
+        }
         out.push_str(&value);
         out.push_str("\"\n");
     }
@@ -295,8 +298,8 @@ mod tests {
     #[test]
     fn argb_becomes_rrggbbaa_exactly_for_window_backgrounds() {
         let theme = theme_toml("#A0DCDCDC", "#78000000");
-        assert!(theme.contains("window_bg = \"00000078\""), "{theme}");
-        assert!(theme.contains("window_bg = \"DCDCDCA0\""), "{theme}");
+        assert!(theme.contains("window_bg = \"#00000078\""), "{theme}");
+        assert!(theme.contains("window_bg = \"#DCDCDCA0\""), "{theme}");
         assert!(theme.contains("[dark]"));
         assert!(theme.contains("[light]"));
     }
@@ -324,10 +327,11 @@ mod tests {
         for line in theme.lines().filter(|line| line.contains(" = \"")) {
             let value = line.split('"').nth(1).unwrap();
             assert!(
-                value.len() == 6 || value.len() == 8,
+                value.len() == 7 || value.len() == 9,
                 "{line} has malformed color {value}"
             );
-            assert!(value.chars().all(|c| c.is_ascii_hexdigit()), "{line}");
+            assert!(value.starts_with('#'), "{line}");
+            assert!(value[1..].chars().all(|c| c.is_ascii_hexdigit()), "{line}");
         }
     }
 }
