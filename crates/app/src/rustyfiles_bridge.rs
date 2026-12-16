@@ -196,6 +196,9 @@ fn cleanup_live_wallpaper(config: &BridgeConfig) {
 struct PatchOutcome {
     text: String,
     changed: bool,
+    /// The selected theme folder changed. That is the visual part a running main rustyfiles
+    /// process cannot pick up by itself; ownership-marker-only edits do not count.
+    theme_changed: bool,
     settings: RustyfilesSettings,
     color_state: RustyfilesColorState,
     live_action: LiveWallpaperAction,
@@ -283,14 +286,17 @@ fn patch_settings_text(
         RustyfilesColorState::Active
     };
     let changed = edited != original;
+    let original_theme = settings.theme_folder.clone();
     let settings = if changed {
         rustyfiles::parse_settings(&edited)
     } else {
         settings
     };
+    let theme_changed = settings.theme_folder != original_theme;
     PatchOutcome {
         text: edited,
         changed,
+        theme_changed,
         settings,
         color_state,
         live_action,
@@ -347,6 +353,7 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
 
     let mut settings = None;
     let mut settings_changed = false;
+    let mut theme_selection_changed = false;
     let mut color_state = if !config.color_sync_enabled {
         RustyfilesColorState::Disabled
     } else if config.fe_effect.is_empty() {
@@ -414,6 +421,7 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
                         ) {
                             Ok(()) => {
                                 settings_changed = true;
+                                theme_selection_changed = patch.theme_changed;
                                 settings = Some(patch.settings);
                             }
                             Err(e) => {
@@ -430,7 +438,10 @@ fn synchronize(scan: &coredesk_platform::rustyfiles::Scan, config: &BridgeConfig
         }
     }
 
-    let mut restart_required = false;
+    // The Dock has a reload command; the primary rustyfiles file-manager process does not.
+    // It reads the settings and theme once at start-up, so a real folder selection change can
+    // only be guaranteed there after that process is started again.
+    let mut restart_required = theme_selection_changed && scan.main_running;
     if (settings_changed || theme_written) && scan.dock_running {
         match coredesk_platform::rustyfiles::send_pipe_command(
             &scan.dock_pipe_name,
@@ -575,6 +586,7 @@ mod tests {
             settings: rustyfiles::parse_settings(original),
             themes_dir: dir.join("themes"),
             dock_running: false,
+            main_running: false,
             dock_pipe_name: pipe,
             part_failures: Default::default(),
         };
@@ -609,6 +621,7 @@ mod tests {
             settings: rustyfiles::parse_settings(original),
             themes_dir: dir.join("themes"),
             dock_running: true,
+            main_running: false,
             dock_pipe_name: pipe.clone(),
             part_failures: Default::default(),
         };
@@ -643,6 +656,37 @@ mod tests {
     }
 
     #[test]
+    fn theme_activation_reports_restart_when_the_main_file_manager_is_running() {
+        let dir = temp_dir("main-restart");
+        let original = "theme_folder = \"Mine\"\ndock_enabled = false\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path,
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: false,
+            main_running: true,
+            dock_pipe_name: String::new(),
+            part_failures: Default::default(),
+        };
+        let mut cfg = config();
+        cfg.video_wallpaper_active = false;
+
+        let outcome = synchronize(&scan, &cfg);
+        assert!(outcome.settings_changed);
+        assert!(
+            outcome.color_sync.restart_required,
+            "the main rustyfiles process has no reload command, unlike the dock"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_color_change_rotates_the_generated_theme_folder_and_preserves_restore_memory() {
         let dir = temp_dir("rotate-theme");
         let pipe = format!(
@@ -669,6 +713,7 @@ mod tests {
             settings: rustyfiles::parse_settings(original),
             themes_dir: dir.join("themes"),
             dock_running: true,
+            main_running: false,
             dock_pipe_name: pipe.clone(),
             part_failures: Default::default(),
         };
@@ -729,6 +774,7 @@ mod tests {
             settings: rustyfiles::parse_settings(original),
             themes_dir: dir.join("themes"),
             dock_running: false,
+            main_running: false,
             dock_pipe_name: String::new(),
             part_failures: Default::default(),
         };

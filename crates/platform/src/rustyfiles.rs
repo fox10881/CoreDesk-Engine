@@ -31,6 +31,9 @@ pub struct Scan {
     pub settings: RustyfilesSettings,
     pub themes_dir: PathBuf,
     pub dock_running: bool,
+    /// The primary file-manager process is running. It has no reload command, so visual theme
+    /// updates that arrive while it is up are only guaranteed after that process starts again.
+    pub main_running: bool,
     /// The exact pipe this scan answered on; reloads must return to the same isolated instance.
     pub dock_pipe_name: String,
     /// Parts the running dock itself reports as failed in `dock-parts.txt`.
@@ -127,15 +130,34 @@ fn pipe_config_dir() -> Option<PathBuf> {
     installed_exe_path().and_then(|exe| portable_data_dir_for(&exe))
 }
 
+fn instance_suffix(config: Option<&Path>) -> String {
+    config.map_or_else(String::new, |config| {
+        format!("-{:08x}", instance_config_tag(config))
+    })
+}
+
 fn pipe_name_for(user: &str, config: Option<&Path>, session: u32) -> String {
     let mut name = format!(r"\\.\pipe\rustyfiles-dock-{user}");
-    if let Some(config) = config {
-        name.push_str(&format!("-{:08x}", instance_config_tag(config)));
-    }
+    name.push_str(&instance_suffix(config));
     if session > 1 {
         name.push_str(&format!("-s{session}"));
     }
     name
+}
+
+fn main_mutex_name_for(user: &str, config: Option<&Path>) -> String {
+    format!(r"Local\rustyfiles-{user}{}", instance_suffix(config))
+}
+
+fn main_mutex_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    main_mutex_name_for(&user, pipe_config_dir().as_deref())
+}
+
+/// Whether rustyfiles' primary file-manager process holds its single-instance mutex.
+/// `SingleInstance::is_held` never creates the object and counts an elevated holder as present.
+pub fn main_running() -> bool {
+    crate::window::SingleInstance::is_held(&main_mutex_name())
 }
 
 /// Dock command pipe name for this user/config/session. rustyfiles deliberately does not
@@ -188,7 +210,7 @@ pub fn dock_running() -> bool {
     send_dock_command("ping", std::time::Duration::from_millis(500)).unwrap_or(false)
 }
 
-fn scan_at(config: &Path, pipe_name: &str) -> Scan {
+fn scan_at(config: &Path, pipe_name: &str, main_running: bool) -> Scan {
     let settings_path = config.join("settings.toml");
     let read = std::fs::read_to_string(&settings_path);
     let settings_present = settings_path.is_file();
@@ -223,6 +245,7 @@ fn scan_at(config: &Path, pipe_name: &str) -> Scan {
         settings,
         themes_dir: config.join("themes"),
         dock_running,
+        main_running,
         dock_pipe_name: pipe_name.to_string(),
         part_failures,
     }
@@ -230,7 +253,7 @@ fn scan_at(config: &Path, pipe_name: &str) -> Scan {
 
 pub fn scan() -> Scan {
     let config = config_dir().unwrap_or_else(|| PathBuf::from("rustyfiles"));
-    scan_at(&config, &dock_pipe_name())
+    scan_at(&config, &dock_pipe_name(), main_running())
 }
 
 /// Atomically replaces a small text file by writing a sibling temporary file and renaming it.
@@ -450,6 +473,11 @@ mod tests {
             pipe_name_for("user", Some(Path::new(r"c:\test")), 3),
             r"\\.\pipe\rustyfiles-dock-user-4ac83bfb-s3"
         );
+        assert_eq!(main_mutex_name_for("user", None), r"Local\rustyfiles-user");
+        assert_eq!(
+            main_mutex_name_for("user", Some(Path::new(r"c:\test"))),
+            r"Local\rustyfiles-user-4ac83bfb"
+        );
     }
 
     #[test]
@@ -522,7 +550,8 @@ mod tests {
         );
         let (server, _messages) = pipe_message_server(&name);
 
-        let scan = scan_at(&dir, &name);
+        let scan = scan_at(&dir, &name, false);
+        assert!(!scan.main_running);
         assert!(scan.settings_present);
         assert!(scan.settings_read);
         assert!(scan.dock_running);
