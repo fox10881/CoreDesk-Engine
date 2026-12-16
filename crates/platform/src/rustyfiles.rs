@@ -16,6 +16,7 @@ windows_core::link!("kernel32.dll" "system" fn ProcessIdToSessionId(dwprocessid:
 windows_core::link!("kernel32.dll" "system" fn GetCurrentProcessId() -> u32);
 
 const WAIT_OBJECT_ZERO: u32 = 0;
+const WAIT_ABANDONED: u32 = 0x80;
 const ERROR_PIPE_BUSY: i32 = 231;
 
 /// One read of the externally visible rustyfiles world.
@@ -234,8 +235,11 @@ pub fn lock_settings(settings_path: &Path, timeout_ms: u32) -> Option<SettingsLo
     if handle.0.is_null() {
         return None;
     }
-    // SAFETY: `handle` is a live mutex handle owned above.
-    let acquired = unsafe { WaitForSingleObject(handle, timeout_ms) } == WAIT_OBJECT_ZERO;
+    // SAFETY: `handle` is a live mutex handle owned above. rustyfiles counts WAIT_ABANDONED
+    // as acquired too: it means the previous writer died while holding the mutex, so this
+    // waiter now owns it and must serialize the file write rather than report it busy forever.
+    let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    let acquired = wait == WAIT_OBJECT_ZERO || wait == WAIT_ABANDONED;
     if !acquired {
         // SAFETY: owned handle, never acquired.
         unsafe {
@@ -335,6 +339,34 @@ mod tests {
             lock_settings(&file, 500).is_some(),
             "released lock reacquires"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_abandoned_settings_mutex_still_serializes_the_next_writer() {
+        let dir = temp_dir("abandoned-lock");
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "a = true\n").unwrap();
+        let name = format!(r"Local\rustyfiles-settings-{:08x}", config_tag(&file));
+        let wide = crate::wide::to_wide(&name);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: the wide name lives for the call; the handle is sent back as a number
+            // and closed by the parent after the mutex state has been observed.
+            let handle = unsafe { CreateMutexW(None, true, windows_core::PCWSTR(wide.as_ptr())) };
+            tx.send(handle.0 as isize).unwrap();
+            // Exiting here without ReleaseMutex is exactly what a crashed rustyfiles writer
+            // leaves behind: the next waiter receives WAIT_ABANDONED, not WAIT_OBJECT_0.
+        });
+        let orphan = rx.recv().unwrap();
+        assert!(
+            lock_settings(&file, 500).is_some(),
+            "rustyfiles treats WAIT_ABANDONED as acquired; CoreDesk must do the same"
+        );
+        // SAFETY: `orphan` is the extra handle created above and is closed exactly once.
+        unsafe {
+            let _ = CloseHandle(HANDLE(orphan as *mut core::ffi::c_void));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
