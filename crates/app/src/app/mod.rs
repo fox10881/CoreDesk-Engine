@@ -298,6 +298,9 @@ pub struct App {
     /// of CoreDesk surfaces currently paused because rustyfiles owns that shell area.
     rustyfiles: compat::RustyfilesCompat,
     rustyfiles_bridge: Option<crate::rustyfiles_bridge::RustyfilesBridge>,
+    /// Zone sovereignty runtime: the until-restart snoozes and the auto detectors' holds per
+    /// surface. The persisted half lives in `settings.zones`; this map is never written down.
+    zone_runtime: std::collections::BTreeMap<coredesk_core::zones::Zone, compat::ZoneRuntime>,
     settings: Option<SettingsHost>,
     /// The dedicated ExplorerBlurMica customization window (singleton — the
     /// settings card's 高级设置 button opens or foregrounds it).
@@ -1462,6 +1465,7 @@ impl App {
             instance: args.instance.clone(),
             rustyfiles: compat::RustyfilesCompat::default(),
             rustyfiles_bridge: None,
+            zone_runtime: std::collections::BTreeMap::new(),
             settings: None,
             fe_glass: None,
             clock: None,
@@ -1568,6 +1572,10 @@ impl App {
         // already owns the desktop/taskbar, the first observation can pause them within one
         // short poll instead of after a user-visible conflict.
         app.start_rustyfiles_bridge();
+        // Zones the user switched off never come up — not even for a first frame. The gated
+        // apply paths already no-op for them; this covers the visibility-driven half before
+        // any surface below arms.
+        app.apply_initial_zone_withdrawals();
         app.sync_video_wallpaper();
         // Restores a previously armed clock widget (a no-op while the
         // style is ""/"none").

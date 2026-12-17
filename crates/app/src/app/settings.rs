@@ -794,7 +794,11 @@ impl App {
     /// position and size are untouched. Called from `apply_settings`' diff
     /// and once at startup for a persisted style.
     pub(super) fn apply_clock_style(&mut self, style: &str) {
-        let s = style.trim();
+        let s = if self.zone_withdrawn(coredesk_core::zones::Zone::DesktopWidgets) {
+            ""
+        } else {
+            style.trim()
+        };
         if s.is_empty() || s == "none" {
             if let Some(h) = self.clock.take() {
                 self.unregister_widget(h.hwnd());
@@ -851,7 +855,11 @@ impl App {
     /// the stream whenever the desktop is occluded, so an armed-but-hidden
     /// visualizer costs 0 %. Bounds are per design (`widget_params[style]`).
     pub(super) fn apply_visualizer_style(&mut self, style: &str) {
-        let s = style.trim();
+        let s = if self.zone_withdrawn(coredesk_core::zones::Zone::DesktopWidgets) {
+            ""
+        } else {
+            style.trim()
+        };
         if s.is_empty() || s == "none" {
             if let Some(h) = self.visualizer_host.take() {
                 self.unregister_widget(h.hwnd());
@@ -982,7 +990,7 @@ impl App {
     /// strip on the taskbar's left band. Called from `apply_settings`' diff
     /// and once at startup.
     pub(super) fn apply_taskbar_widget_style(&mut self, style: &str) {
-        if self.rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Taskbar) {
+        if self.zone_withdrawn(coredesk_core::zones::Zone::Taskbar) {
             if let Some(h) = &self.taskbar_widget {
                 h.close();
             }
@@ -1203,7 +1211,7 @@ impl App {
         let Some(host) = &self.effects else {
             return;
         };
-        if self.rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Desktop) {
+        if self.zone_withdrawn(coredesk_core::zones::Zone::DesktopFences) {
             host.set_spectrum(None);
             host.close();
             if self.visualizer_host.is_none() {
@@ -2436,9 +2444,7 @@ impl App {
             // hand-edited patchSettings — same treatment as a failed write. A rustyfiles
             // Start ownership conflict stores the user's new choice but applies stock meanwhile.
             let id = new.start_menu_style.as_str();
-            let effective = if self
-                .rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::StartMenu)
-            {
+            let effective = if self.zone_withdrawn(coredesk_core::zones::Zone::StartMenu) {
                 ""
             } else {
                 id
@@ -2454,9 +2460,7 @@ impl App {
         }
         if new.taskbar_style != old.taskbar_style {
             let id = new.taskbar_style.as_str();
-            let effective = if self
-                .rustyfiles_yielded(coredesk_core::rustyfiles::RustyfilesConflict::Taskbar)
-            {
+            let effective = if self.zone_withdrawn(coredesk_core::zones::Zone::Taskbar) {
                 ""
             } else {
                 id
@@ -2472,9 +2476,7 @@ impl App {
         }
         if new.notification_center_style != old.notification_center_style {
             let id = new.notification_center_style.as_str();
-            let effective = if self.rustyfiles_yielded(
-                coredesk_core::rustyfiles::RustyfilesConflict::NotificationCenter,
-            ) {
+            let effective = if self.zone_withdrawn(coredesk_core::zones::Zone::NotificationCenter) {
                 ""
             } else {
                 id
@@ -2501,9 +2503,15 @@ impl App {
             || new.fe_light_rgba != old.fe_light_rgba
             || new.fe_dark_rgba != old.fe_dark_rgba;
         if fe_changed {
+            let fe_effective: &str =
+                if self.zone_withdrawn(coredesk_core::zones::Zone::ExplorerWindows) {
+                    ""
+                } else {
+                    new.fe_effect.as_str()
+                };
             let applied = coredesk_platform::file_explorer_styler::apply_effect(
                 &coredesk_platform::file_explorer_styler::FeGlassConfig {
-                    effect: new.fe_effect.as_str(),
+                    effect: fe_effective,
                     clear_address: new.fe_clear_address,
                     clear_bar_bg: new.fe_clear_bar_bg,
                     clear_winui_bg: new.fe_clear_winui_bg,

@@ -235,7 +235,10 @@ pub struct Settings {
     /// Per-zone user sovereignty over the Windows surfaces CoreDesk touches — the manual layer
     /// of the coexistence model (`crate::zones`). Absent in every pre-existing file, and absent
     /// means active everywhere: no user's shell changes until they open the page themselves.
-    #[serde(default, skip_serializing_if = "crate::zones::zone_settings_is_default")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::zones::zone_settings_is_default"
+    )]
     pub zones: crate::zones::ZoneSettings,
     /// Background fit mode for bundled theme assets: `false` = strict Cover (a
     /// uniform scale fills the screen, the overflowing axis crops); `true` =

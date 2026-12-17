@@ -7,6 +7,7 @@
 use super::*;
 use crate::rustyfiles_bridge::{self, BridgeConfig, RustyfilesBridge};
 use coredesk_core::rustyfiles::{RustyfilesConflict, RustyfilesObservation};
+use coredesk_core::zones::{self, Zone, ZoneMode, ZoneSource, ZoneState, ZoneTransition};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -16,7 +17,188 @@ pub(super) struct RustyfilesCompat {
     live_wallpaper_notice_active: bool,
 }
 
+/// Runtime-only zone state — the until-restart snooze and the auto detectors' holds. The
+/// persisted half of the user's choice lives in `settings.zones`; nothing here may survive a
+/// crash, so nothing here is ever written down.
+#[derive(Default)]
+pub(super) struct ZoneRuntime {
+    pub snoozed: bool,
+    pub auto: BTreeSet<ZoneSource>,
+}
+
 impl App {
+    /// The effective state of one zone: the persisted user mode, the runtime snooze and the
+    /// live auto holds, composed on the fly so the settings file stays the single source of
+    /// truth for the persisted half.
+    pub(super) fn zone_state(&self, zone: Zone) -> ZoneState {
+        let rt = self.zone_runtime.get(&zone);
+        ZoneState {
+            manual_off: self.state.config.settings.zones.mode(zone) == ZoneMode::Off,
+            snoozed: rt.is_some_and(|r| r.snoozed),
+            auto: rt.map(|r| r.auto.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The one question every feature gate asks. Answered live, so applying the current
+    /// settings after any state change naturally produces the zone-correct result.
+    pub(super) fn zone_withdrawn(&self, zone: Zone) -> bool {
+        self.zone_state(zone).withdrawn()
+    }
+
+    /// Snapshots every zone, runs the mutation, and reports the visible edges. The edges — not
+    /// the inputs — decide both the shell work and the notifications, so a manual off followed
+    /// by a rustyfiles claim correctly produces silence: nothing visible happened.
+    fn recompute_zone_edges(
+        &mut self,
+        mutate: impl FnOnce(&mut Self),
+    ) -> Vec<(Zone, ZoneTransition)> {
+        let before: Vec<(Zone, ZoneState)> = Zone::ALL
+            .into_iter()
+            .map(|z| (z, self.zone_state(z)))
+            .collect();
+        mutate(self);
+        let mut edges = Vec::new();
+        for (zone, before_state) in before {
+            let edge = zones::transition(&before_state, &self.zone_state(zone));
+            if edge != ZoneTransition::Unchanged {
+                edges.push((zone, edge));
+            }
+        }
+        edges
+    }
+
+    /// Applies the mutation and every resulting edge. Returns the edges for the caller's
+    /// notification decision — auto sources notify, the user's own clicks do not.
+    pub(super) fn drive_zone_change(
+        &mut self,
+        mutate: impl FnOnce(&mut Self),
+    ) -> Vec<(Zone, ZoneTransition)> {
+        let edges = self.recompute_zone_edges(mutate);
+        for (zone, edge) in edges.clone() {
+            self.apply_zone_edge(zone, edge);
+        }
+        edges
+    }
+
+    fn apply_zone_edge(&mut self, zone: Zone, edge: ZoneTransition) {
+        match edge {
+            ZoneTransition::Withdraw => {
+                tracing::info!(?zone, "withdrawing CoreDesk zone");
+                self.withdraw_zone(zone);
+            }
+            ZoneTransition::Resume => {
+                tracing::info!(?zone, "resuming CoreDesk zone");
+                self.resume_zone(zone);
+            }
+            ZoneTransition::Unchanged => {}
+        }
+    }
+
+    /// The shell work of leaving a surface. Every apply path is gated, so for most zones
+    /// withdrawal is simply re-applying the user's own settings — the gates turn them into
+    /// the stock result. Only the visibility-driven surfaces need direct work here.
+    fn withdraw_zone(&mut self, zone: Zone) {
+        let settings = self.state.config.settings.clone();
+        match zone {
+            Zone::DesktopFences => {
+                self.end_peek_now();
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.set_compat_hidden(true);
+                }
+                self.apply_desktop_effect(&settings);
+            }
+            Zone::DesktopWallpaper => self.sync_video_wallpaper(),
+            Zone::DesktopWidgets => {
+                let clock = settings.clock_style.clone();
+                let viz = settings.visualizer_style.clone();
+                self.apply_clock_style(&clock);
+                self.apply_visualizer_style(&viz);
+            }
+            Zone::Taskbar => {
+                coredesk_platform::taskbar_styler::reset();
+                let style = settings.taskbar_widget_style.clone();
+                self.apply_taskbar_widget_style(&style);
+            }
+            Zone::StartMenu => {
+                let _ = coredesk_platform::start_menu::apply_start_menu_theme("");
+            }
+            Zone::NotificationCenter => {
+                let _ = coredesk_platform::notification_center::apply("");
+            }
+            Zone::ExplorerWindows => self.apply_explorer_glass_projection(&settings, true),
+        }
+    }
+
+    fn resume_zone(&mut self, zone: Zone) {
+        let settings = self.state.config.settings.clone();
+        match zone {
+            Zone::DesktopFences => {
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.set_compat_hidden(false);
+                }
+                self.apply_desktop_effect(&settings);
+            }
+            Zone::DesktopWallpaper => self.sync_video_wallpaper(),
+            Zone::DesktopWidgets => {
+                let clock = settings.clock_style.clone();
+                let viz = settings.visualizer_style.clone();
+                self.apply_clock_style(&clock);
+                self.apply_visualizer_style(&viz);
+            }
+            Zone::Taskbar => {
+                let _ = coredesk_platform::taskbar_styler::apply(&settings.taskbar_style);
+                let style = settings.taskbar_widget_style.clone();
+                self.apply_taskbar_widget_style(&style);
+            }
+            Zone::StartMenu => {
+                let _ = coredesk_platform::start_menu::apply_start_menu_theme(
+                    &settings.start_menu_style,
+                );
+            }
+            Zone::NotificationCenter => {
+                let _ = coredesk_platform::notification_center::apply(
+                    &settings.notification_center_style,
+                );
+            }
+            Zone::ExplorerWindows => self.apply_explorer_glass_projection(&settings, false),
+        }
+    }
+
+    /// The fe recipe as the zone state projects it: a withdrawn Explorer-windows zone writes
+    /// the stock effect while every other material knob rides along untouched.
+    fn apply_explorer_glass_projection(
+        &mut self,
+        settings: &coredesk_core::Settings,
+        withdrawn: bool,
+    ) {
+        let _ = coredesk_platform::file_explorer_styler::apply_effect(
+            &coredesk_platform::file_explorer_styler::FeGlassConfig {
+                effect: if withdrawn {
+                    ""
+                } else {
+                    settings.fe_effect.as_str()
+                },
+                clear_address: settings.fe_clear_address,
+                clear_bar_bg: settings.fe_clear_bar_bg,
+                clear_winui_bg: settings.fe_clear_winui_bg,
+                show_line: settings.fe_show_line,
+                light_rgba: settings.fe_light_rgba.as_str(),
+                dark_rgba: settings.fe_dark_rgba.as_str(),
+            },
+        );
+    }
+
+    /// Zones withdrawn at launch must never come up for even a frame. The gates inside the
+    /// apply paths already make the startup calls no-ops; what remains is the visibility-driven
+    /// half (the fences' anchor) plus anything the first armed frame would otherwise paint.
+    pub(super) fn apply_initial_zone_withdrawals(&mut self) {
+        for zone in Zone::ALL {
+            if self.zone_withdrawn(zone) {
+                self.withdraw_zone(zone);
+            }
+        }
+    }
+
     pub(super) fn start_rustyfiles_bridge(&mut self) {
         let config = BridgeConfig::from_settings(&self.state.config.settings);
         match RustyfilesBridge::start(self.control.hwnd().0 as isize, config) {
@@ -52,7 +234,9 @@ impl App {
     /// Video-wallpaper suspension is deliberately not part of the conflict enum: the desktop
     /// conflict always covers fences/effects, while the video is negotiated separately.
     pub(super) fn compat_video_suspended(&self) -> bool {
-        self.rustyfiles_video_suspended()
+        // A user-withdrawn wallpaper zone suspends the video exactly like an opaque cover
+        // does — same pause machinery, same resume path.
+        self.zone_withdrawn(Zone::DesktopWallpaper) || self.rustyfiles_video_suspended()
     }
 
     pub(super) fn stop_rustyfiles_bridge(&mut self) {
@@ -77,22 +261,38 @@ impl App {
             } else {
                 BTreeSet::new()
             };
-        let before = std::mem::replace(&mut self.rustyfiles.yielded, desired.clone());
+        self.rustyfiles.yielded = desired.clone();
         self.rustyfiles.observation = Some(observation);
 
-        let added: Vec<_> = desired.difference(&before).copied().collect();
-        let removed: Vec<_> = before.difference(&desired).copied().collect();
-        for conflict in &added {
-            self.pause_for_rustyfiles(*conflict);
+        // The bridge is one auto source feeding the zone machine. Edges — not raw conflicts —
+        // drive the shell work: a conflict claiming a zone the user already switched off moves
+        // nothing, and a conflict leaving a zone still manually off resumes nothing.
+        let zones_wanted = zones::zones_for_rustyfiles_conflicts(&desired);
+        let edges = self.drive_zone_change(|app| {
+            for zone in Zone::ALL {
+                let rt = app.zone_runtime.entry(zone).or_default();
+                if zones_wanted.contains(&zone) {
+                    rt.auto.insert(ZoneSource::Rustyfiles);
+                } else {
+                    rt.auto.remove(&ZoneSource::Rustyfiles);
+                }
+            }
+        });
+        let paused: Vec<_> = edges
+            .iter()
+            .filter(|(_, e)| *e == ZoneTransition::Withdraw)
+            .map(|(z, _)| *z)
+            .collect();
+        let resumed: Vec<_> = edges
+            .iter()
+            .filter(|(_, e)| *e == ZoneTransition::Resume)
+            .map(|(z, _)| *z)
+            .collect();
+        if !paused.is_empty() {
+            self.notify_zone_transition(&paused, true);
         }
-        for conflict in &removed {
-            self.resume_from_rustyfiles(*conflict);
-        }
-        if !added.is_empty() {
-            self.notify_rustyfiles_transition(&added, true);
-        }
-        if !removed.is_empty() {
-            self.notify_rustyfiles_transition(&removed, false);
+        if !resumed.is_empty() {
+            self.notify_zone_transition(&resumed, false);
         }
 
         // A negotiated transparent cover can arrive a poll after the desktop conflict did.
@@ -103,62 +303,6 @@ impl App {
         }
         self.notice_live_wallpaper_negotiation();
         self.push_settings_state();
-    }
-
-    fn pause_for_rustyfiles(&mut self, conflict: RustyfilesConflict) {
-        tracing::info!(?conflict, "pausing CoreDesk surface for rustyfiles");
-        match conflict {
-            RustyfilesConflict::Desktop => {
-                self.end_peek_now();
-                if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.set_compat_hidden(true);
-                }
-                let mut paused = self.state.config.settings.clone();
-                paused.desktop_effect = "none".into();
-                self.apply_desktop_effect(&paused);
-                self.sync_video_wallpaper();
-            }
-            RustyfilesConflict::Taskbar => {
-                coredesk_platform::taskbar_styler::reset();
-                let style = self.state.config.settings.taskbar_widget_style.clone();
-                self.apply_taskbar_widget_style(&style);
-            }
-            RustyfilesConflict::StartMenu => {
-                let _ = coredesk_platform::start_menu::apply_start_menu_theme("");
-            }
-            RustyfilesConflict::NotificationCenter => {
-                let _ = coredesk_platform::notification_center::apply("");
-            }
-        }
-    }
-
-    fn resume_from_rustyfiles(&mut self, conflict: RustyfilesConflict) {
-        tracing::info!(?conflict, "resuming CoreDesk surface after rustyfiles");
-        let settings = self.state.config.settings.clone();
-        match conflict {
-            RustyfilesConflict::Desktop => {
-                if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.set_compat_hidden(false);
-                }
-                self.apply_desktop_effect(&settings);
-                self.sync_video_wallpaper();
-            }
-            RustyfilesConflict::Taskbar => {
-                let _ = coredesk_platform::taskbar_styler::apply(&settings.taskbar_style);
-                let style = settings.taskbar_widget_style.clone();
-                self.apply_taskbar_widget_style(&style);
-            }
-            RustyfilesConflict::StartMenu => {
-                let _ = coredesk_platform::start_menu::apply_start_menu_theme(
-                    &settings.start_menu_style,
-                );
-            }
-            RustyfilesConflict::NotificationCenter => {
-                let _ = coredesk_platform::notification_center::apply(
-                    &settings.notification_center_style,
-                );
-            }
-        }
     }
 
     /// Opens a folder — or one item selected inside its folder — in the file manager the
@@ -214,21 +358,22 @@ impl App {
         }
     }
 
-    fn conflict_label(conflict: RustyfilesConflict) -> String {
-        match conflict {
-            RustyfilesConflict::Desktop => coredesk_core::i18n::text("栅栏和桌面效果").to_string(),
-            RustyfilesConflict::Taskbar => coredesk_core::i18n::text("任务栏样式").to_string(),
-            RustyfilesConflict::StartMenu => coredesk_core::i18n::text("开始菜单样式").to_string(),
-            RustyfilesConflict::NotificationCenter => {
-                coredesk_core::i18n::text("通知中心样式").to_string()
-            }
+    pub(super) fn zone_label(zone: Zone) -> String {
+        match zone {
+            Zone::DesktopFences => coredesk_core::i18n::text("栅栏和桌面效果").to_string(),
+            Zone::DesktopWallpaper => coredesk_core::i18n::text("视频壁纸").to_string(),
+            Zone::DesktopWidgets => coredesk_core::i18n::text("桌面小组件").to_string(),
+            Zone::Taskbar => coredesk_core::i18n::text("任务栏样式").to_string(),
+            Zone::StartMenu => coredesk_core::i18n::text("开始菜单样式").to_string(),
+            Zone::NotificationCenter => coredesk_core::i18n::text("通知中心样式").to_string(),
+            Zone::ExplorerWindows => coredesk_core::i18n::text("资源管理器背景效果").to_string(),
         }
     }
 
-    fn notify_rustyfiles_transition(&self, conflicts: &[RustyfilesConflict], paused: bool) {
-        let labels = conflicts
+    fn notify_zone_transition(&self, zones: &[Zone], paused: bool) {
+        let labels = zones
             .iter()
-            .map(|c| Self::conflict_label(*c))
+            .map(|z| Self::zone_label(*z))
             .collect::<Vec<_>>()
             .join(" / ");
         let text = if paused {

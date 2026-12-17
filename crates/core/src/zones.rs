@@ -279,7 +279,10 @@ mod tests {
         assert!(s.manual_off && !s.snoozed);
 
         let mut s = state(true, false, &[]);
-        assert_eq!(apply_control_choice(&mut s, "untilRestart"), ZoneMode::Active);
+        assert_eq!(
+            apply_control_choice(&mut s, "untilRestart"),
+            ZoneMode::Active
+        );
         assert!(
             !s.manual_off && s.snoozed,
             "the file keeps active — the snooze is session-only"
@@ -301,7 +304,10 @@ mod tests {
         assert_eq!(transition(&held, &manual_too), ZoneTransition::Unchanged);
         // And the auto source leaving afterwards still does not resume — the manual off holds.
         let manual_only = state(true, false, &[]);
-        assert_eq!(transition(&manual_too, &manual_only), ZoneTransition::Unchanged);
+        assert_eq!(
+            transition(&manual_too, &manual_only),
+            ZoneTransition::Unchanged
+        );
     }
 
     #[test]
