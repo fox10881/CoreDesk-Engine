@@ -121,6 +121,8 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   :root.light .card .l > .ic { background: #e8edf8; border-color: #c7d4ec; }
   .card .t { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
   .card .s { color: var(--text2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+  .card .zone-state { color: var(--accent); margin-top: 4px; }
+  .page-intro { color: var(--text2); font-size: 12px; line-height: 16px; margin: -4px 4px 12px; overflow-wrap: anywhere; }
   .card .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
   /* Controls that wrap under a long description stay on the right, as in Windows Settings. */
   .card:not(.stack) > :not(.l):not(.s) { margin-left: auto; }
@@ -430,6 +432,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     <a href="#general" class="sel" data-page="general" aria-label="常规" title="常规"><span class="ic">&#xE713;</span><span class="nav-text">常规</span></a>
     <a href="#fences" data-page="fences" aria-label="栅栏" title="栅栏"><span class="ic">&#xE71D;</span><span class="nav-text">栅栏</span></a>
     <a href="#rules" data-page="rules" aria-label="整理规则" title="整理规则"><span class="ic">&#xE8FD;</span><span class="nav-text">整理规则</span></a>
+    <a href="#zones" data-page="zones" aria-label="兼容与系统区域" title="兼容与系统区域"><span class="ic">&#xE8F1;</span><span class="nav-text">兼容与系统区域</span></a>
     <a href="#layout" data-page="layout" aria-label="布局与备份" title="布局与备份"><span class="ic">&#xE7F4;</span><span class="nav-text">布局与备份</span></a>
     <a href="#about" data-page="about" aria-label="关于" title="关于"><span class="ic">&#xE946;</span><span class="nav-text">关于</span></a>
     <div class="nav-footer"><p id="workspaceSummary">正在连接桌面…</p></div>
@@ -527,13 +530,6 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         <select id="notificationCenterStyleSel" data-bind="notificationCenterStyle" data-str></select></div>
       <div class="card" id="feEffectCard"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">资源管理器背景效果</div><div class="s">ExplorerBlurMica 模糊、亚克力与云母 — 在专属窗口中实时预览并自定义</div></div></div>
         <div class="actions"><button id="feGlassAdvanced">高级设置</button></div></div>
-      <h3>rustyfiles 协同</h3>
-      <div class="group">
-        <div class="card"><div class="l"><span class="ic">&#xE8F1;</span><div><div class="t">允许 rustyfiles 接管冲突区域</div><div class="s">当 rustyfiles Dock 管理桌面、任务栏、开始菜单或通知入口时，CoreDesk 只暂停对应功能，并在 rustyfiles 退出后自动恢复</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesIntegration"></div></div>
-        <div class="card child"><div class="l"><div><div class="t">用资源管理器颜色为 rustyfiles 着色</div><div class="s">把资源管理器背景效果的浅色和深色写入 rustyfiles 的 CoreDesk 主题；关闭后恢复 rustyfiles 之前选择的主题</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesColorSync"></div></div>
-        <div class="card child" id="rustyfilesStatusCard"><div class="l"><span class="ic">&#xE946;</span><div><div class="t">rustyfiles 状态</div><div class="s" id="rustyfilesStatus">正在检测 rustyfiles…</div></div></div>
-          <div class="actions"><button id="rustyfilesReclaim" hidden>恢复桌面</button></div></div>
-      </div>
       <div class="card"><div class="l"><span class="ic">&#xE777;</span><div><div class="t">刷新外观</div><div class="s">重启资源管理器以获得全新状态 — 视觉效果与视频壁纸会自动恢复</div></div></div>
         <div class="actions"><button id="restartExplorer">刷新</button></div></div>
       <h3>行为</h3>
@@ -676,6 +672,33 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       <h3>从已保存的配置</h3>
       <div class="card"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">复制栅栏布局与排序规则</div><div class="s">从已保存的主题或快照只搬回栅栏和规则；外观、样式与壁纸保持当前主题不变</div></div></div>
         <div class="actions"><select id="layoutSrc" aria-label="复制布局与规则的来源"></select><button id="layoutSrcCopy">复制到当前</button></div></div>
+    </section>
+
+    <section class="page" id="page-zones">
+      <header class="page-header"><h2>兼容与系统区域</h2></header>
+      <p class="page-intro">当其他程序需要占用系统界面区域时，在这里暂停 CoreDesk 对对应区域的控制 — 无需为每个程序单独适配；冲突的程序退出后会自动恢复。</p>
+      <h3>系统区域</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE71D;</span><div><div class="t">栅栏和桌面效果</div><div class="s">桌面图标层：栅栏收纳与桌面视觉效果</div><div class="s zone-state" id="zoneState-desktopFences" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="desktopFences"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE91B;</span><div><div class="t">视频壁纸</div><div class="s">桌面背景的视频壁纸播放层</div><div class="s zone-state" id="zoneState-desktopWallpaper" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="desktopWallpaper"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE74C;</span><div><div class="t">桌面小组件</div><div class="s">桌面时钟与音频可视化小组件</div><div class="s zone-state" id="zoneState-desktopWidgets" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="desktopWidgets"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE968;</span><div><div class="t">任务栏</div><div class="s">任务栏样式与资源小组件</div><div class="s zone-state" id="zoneState-taskbar" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="taskbar"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8FC;</span><div><div class="t">开始菜单</div><div class="s">开始菜单的视觉样式</div><div class="s zone-state" id="zoneState-startMenu" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="startMenu"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xEA35;</span><div><div class="t">通知中心</div><div class="s">通知中心与快速设置的视觉样式</div><div class="s zone-state" id="zoneState-notificationCenter" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="notificationCenter"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">资源管理器窗口</div><div class="s">文件资源管理器窗口的玻璃背景效果</div><div class="s zone-state" id="zoneState-explorerWindows" hidden></div></div></div>
+        <div class="actions"><select class="zone-control" data-zone="explorerWindows"><option value="active">启用</option><option value="untilRestart">暂停至 CoreDesk 重启</option><option value="off">停用</option></select></div></div>
+      <h3>rustyfiles 协同</h3>
+      <div class="group">
+        <div class="card"><div class="l"><span class="ic">&#xE8F1;</span><div><div class="t">允许 rustyfiles 接管冲突区域</div><div class="s">当 rustyfiles Dock 管理桌面、任务栏、开始菜单或通知入口时，CoreDesk 只暂停对应功能，并在 rustyfiles 退出后自动恢复</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesIntegration"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">用资源管理器颜色为 rustyfiles 着色</div><div class="s">把资源管理器背景效果的浅色和深色写入 rustyfiles 的 CoreDesk 主题；关闭后恢复 rustyfiles 之前选择的主题</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rustyfilesColorSync"></div></div>
+        <div class="card child" id="rustyfilesStatusCard"><div class="l"><span class="ic">&#xE946;</span><div><div class="t">rustyfiles 状态</div><div class="s" id="rustyfilesStatus">正在检测 rustyfiles…</div></div></div>
+          <div class="actions"><button id="rustyfilesReclaim" hidden>恢复桌面</button></div></div>
+      </div>
     </section>
 
     <section class="page" id="page-layout">
@@ -1044,6 +1067,30 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   // rustyfiles coexistence: the backend owns the facts; this row only renders the latest
   // observation. Conflict names reuse the affected settings labels so the user can connect
   // a pause with the exact feature above it.
+  // Zone controls are NOT data-bind: the choice runs through the setZoneControl action
+  // because the snooze half is session-only and must never land in the persisted settings.
+  document.querySelectorAll('.zone-control').forEach(sel => {
+    sel.setAttribute('aria-label', sel.closest('.card').querySelector('.t').textContent);
+    sel.onchange = () => send({ type: 'action', name: 'setZoneControl', zone: sel.dataset.zone, choice: sel.value });
+  });
+
+  function renderZones(m) {
+    (m.zones || []).forEach(z => {
+      const sel = document.querySelector('.zone-control[data-zone="' + z.id + '"]');
+      if (sel && document.activeElement !== sel) sel.value = z.control;
+      const el = document.getElementById('zoneState-' + z.id);
+      if (!el) return;
+      // Manual words outrank the auto yield: when both hold, the user's own choice
+      // explains the state better than the integration does.
+      let text = '';
+      if (z.control === 'off') text = t("已停用 — CoreDesk 不会触碰此区域");
+      else if (z.control === 'untilRestart') text = t("已暂停，直到 CoreDesk 重新启动");
+      else if ((z.autoSources || []).length) text = tf("已暂时让给 {0}；它退出后自动恢复", z.autoSources.join(' / '));
+      el.textContent = text;
+      el.hidden = !text;
+    });
+  }
+
   function renderRustyfiles(m) {
     const el = document.getElementById('rustyfilesStatus');
     if (!el) return;
@@ -2137,6 +2184,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       renderTaskbarStyles(m);
       renderNotificationCenterStyles(m);
       renderRustyfiles(m);
+      renderZones(m);
       renderClockStyles();
       renderVisualizerStyles();
       renderTaskbarWidgetStyles();
