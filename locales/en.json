@@ -798,5 +798,7 @@
     "视频壁纸正通过 rustyfiles 动态壁纸兼容层显示。": "The video wallpaper is showing through rustyfiles' live-wallpaper compatibility layer.",
     "颜色同步出错：{0}": "Color sync error: {0}",
     "颜色同步已启用。": "Color sync is enabled.",
-    "颜色同步已开启，正在等待资源管理器背景效果。": "Color sync is on, waiting for the File Explorer background effect."
+    "颜色同步已开启，正在等待资源管理器背景效果。": "Color sync is on, waiting for the File Explorer background effect.",
+    "恢复桌面": "Restore the desktop",
+    "已请求 rustyfiles 停用桌面覆盖": "Asked rustyfiles to disable its desktop cover"
 }

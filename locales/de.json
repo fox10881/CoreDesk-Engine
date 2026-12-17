@@ -798,5 +798,7 @@
     "视频壁纸正通过 rustyfiles 动态壁纸兼容层显示。": "Die Videotapete wird über die Live-Hintergrund-Kompatibilitätsschicht von rustyfiles angezeigt.",
     "颜色同步出错：{0}": "Farbsynchronisierungsfehler: {0}",
     "颜色同步已启用。": "Farbsynchronisierung ist aktiviert.",
-    "颜色同步已开启，正在等待资源管理器背景效果。": "Farbsynchronisierung ist aktiv und wartet auf den Explorer-Hintergrundeffekt."
+    "颜色同步已开启，正在等待资源管理器背景效果。": "Farbsynchronisierung ist aktiv und wartet auf den Explorer-Hintergrundeffekt.",
+    "恢复桌面": "Desktop wiederherstellen",
+    "已请求 rustyfiles 停用桌面覆盖": "rustyfiles wurde gebeten, die Desktop-Abdeckung zu deaktivieren"
 }

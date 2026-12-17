@@ -2011,6 +2011,18 @@ impl App {
                         self.export_theme_to(Path::new(p));
                     }
                 }
+                Some("rustyfilesReclaimDesktop") => {
+                    // "Give me my desktop back": the bridge worker writes rustyfiles' cover
+                    // switch off with the full lock/backup discipline and nudges the dock;
+                    // the next poll's resume transition confirms it with the usual
+                    // notification, so nothing else is faked here.
+                    if let Some(bridge) = &self.rustyfiles_bridge {
+                        bridge.reclaim_desktop();
+                        self.settings_toast(coredesk_core::i18n::text(
+                            "已请求 rustyfiles 停用桌面覆盖",
+                        ));
+                    }
+                }
                 Some("importTheme") => self.import_theme(),
                 Some("importThemeFrom") => {
                     if let Some(p) = v.get("path").and_then(|p| p.as_str()) {

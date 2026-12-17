@@ -61,6 +61,9 @@ impl BridgeConfig {
 
 enum BridgeControl {
     Configure(BridgeConfig),
+    /// The user pressed "give me my desktop back" in Settings: write the cover switch off and
+    /// nudge the dock, here on the worker thread where every file and pipe call belongs.
+    ReclaimDesktop,
     Stop,
 }
 
@@ -85,6 +88,10 @@ impl RustyfilesBridge {
 
     pub fn configure(&self, config: BridgeConfig) {
         let _ = self.tx.send(BridgeControl::Configure(config));
+    }
+
+    pub fn reclaim_desktop(&self) {
+        let _ = self.tx.send(BridgeControl::ReclaimDesktop);
     }
 
     pub fn stop(&mut self) {
@@ -131,6 +138,7 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
                 while let Ok(control) = rx.try_recv() {
                     match control {
                         BridgeControl::Configure(next) => config = next,
+                        BridgeControl::ReclaimDesktop => reclaim_desktop_logged(),
                         BridgeControl::Stop => {
                             cleanup_live_wallpaper(&config);
                             return;
@@ -138,6 +146,7 @@ fn run_worker(control_hwnd: isize, mut config: BridgeConfig, rx: Receiver<Bridge
                     }
                 }
             }
+            Ok(BridgeControl::ReclaimDesktop) => reclaim_desktop_logged(),
             Ok(BridgeControl::Stop) => {
                 cleanup_live_wallpaper(&config);
                 return;
@@ -174,6 +183,61 @@ fn latched_restart_required(
         return false;
     }
     previous || required_now
+}
+
+fn reclaim_desktop_logged() {
+    let scan = coredesk_platform::rustyfiles::scan();
+    match reclaim_desktop_now(&scan) {
+        Ok(true) => tracing::info!("rustyfiles desktop cover disabled at the user's request"),
+        Ok(false) => {
+            tracing::info!("rustyfiles desktop cover was already off; the dock was nudged anyway")
+        }
+        Err(e) => tracing::warn!(%e, "reclaim-desktop failed"),
+    }
+}
+
+/// The settings-button action "give me my desktop back": writes `shell_desktop_cover = false`
+/// through the same lock + backup + atomic-write discipline as the synchronizer, then asks
+/// the dock to reload so the cover comes down now instead of at the next restart. This is a
+/// deliberate user command — the result is exactly what flipping the switch in rustyfiles'
+/// own Settings would write, so no ownership markers. `Ok(false)` when the cover was already
+/// off in the file and there was nothing to write.
+fn reclaim_desktop_now(scan: &coredesk_platform::rustyfiles::Scan) -> Result<bool, String> {
+    if !scan.settings_present {
+        return Err("rustyfiles settings.toml not found".into());
+    }
+    let Some(_lock) = coredesk_platform::rustyfiles::lock_settings(&scan.settings_path, 1000)
+    else {
+        return Err("rustyfiles settings are busy".into());
+    };
+    coredesk_platform::rustyfiles::backup_settings_once(&scan.settings_path)
+        .map_err(|e| format!("settings backup failed: {e}"))?;
+    // Re-read inside the lock, like the synchronizer: rustyfiles' own writer is a three-way
+    // merge, so the freshest text is the only safe base.
+    let fresh = std::fs::read_to_string(&scan.settings_path)
+        .map_err(|e| format!("settings read failed: {e}"))?;
+    let settings = rustyfiles::parse_settings(&fresh);
+    // An absent key can still mean a running cover for files that predate the one-switch
+    // migration; only an explicit false is certainly off.
+    let wrote = if settings.shell_desktop_cover != Some(false) {
+        let edited = rustyfiles::set_top_level_bool(&fresh, "shell_desktop_cover", false);
+        coredesk_platform::rustyfiles::atomic_write(&scan.settings_path, &edited)
+            .map_err(|e| format!("settings write failed: {e}"))?;
+        true
+    } else {
+        false
+    };
+    if scan.dock_running {
+        // Best effort, exactly like the synchronizer's own reload: the next poll rescanning
+        // the file is the authoritative signal either way, but a live reload brings the cover
+        // down in this second rather than at the dock's own convenience.
+        let _ = coredesk_platform::rustyfiles::send_pipe_command(
+            &scan.dock_pipe_name,
+            "reload",
+            PIPE_TIMEOUT,
+        );
+    }
+    Ok(wrote)
 }
 
 fn poll_once(
@@ -997,6 +1061,68 @@ mod tests {
             "{}",
             patch.text
         );
+    }
+
+    #[test]
+    fn reclaim_desktop_writes_cover_off_once_and_reloads_the_dock() {
+        let dir = temp_dir("reclaim");
+        let pipe = format!(
+            r"\\.\pipe\coredesk-rustyfiles-bridge-test-{}-reclaim",
+            std::process::id()
+        );
+        let (server, messages) = pipe_message_server(&pipe);
+        let original = "theme_folder = \"Mine\"\ndock_enabled = true\ndock_one_switch = true\nshell_desktop_cover = true\n";
+        let settings_path = dir.join("settings.toml");
+        std::fs::write(&settings_path, original).unwrap();
+        let scan = coredesk_platform::rustyfiles::Scan {
+            installed: true,
+            settings_path: settings_path.clone(),
+            settings_present: true,
+            settings_read: true,
+            settings_text: original.to_string(),
+            settings: rustyfiles::parse_settings(original),
+            themes_dir: dir.join("themes"),
+            dock_running: true,
+            main_running: false,
+            dock_pipe_name: pipe,
+            directlook_pipe_name: String::new(),
+            part_failures: Default::default(),
+            exe_path: None,
+        };
+
+        // The first click writes the key with the backup discipline and nudges the dock.
+        assert_eq!(reclaim_desktop_now(&scan), Ok(true));
+        let written = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(written.contains("shell_desktop_cover = false"), "{written}");
+        assert!(
+            written.contains("theme_folder = \"Mine\""),
+            "untouched keys survive: {written}"
+        );
+        assert!(
+            !written.contains("_coredesk"),
+            "a deliberate user command carries no ownership markers: {written}"
+        );
+        assert_eq!(
+            messages.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"reload\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("settings.toml.coredesk-backup")).unwrap(),
+            original,
+            "the pristine backup is taken before the write"
+        );
+
+        // Already off: nothing to write, the dock is still nudged in case a stale cover is up.
+        // The one-connection test server is gone by now, so the nudge lands on a fresh one.
+        server.join().unwrap();
+        let (server2, messages2) = pipe_message_server(&scan.dock_pipe_name);
+        assert_eq!(reclaim_desktop_now(&scan), Ok(false));
+        assert_eq!(
+            messages2.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"reload\n"
+        );
+        server2.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

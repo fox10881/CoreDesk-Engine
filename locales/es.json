@@ -798,5 +798,7 @@
     "视频壁纸正通过 rustyfiles 动态壁纸兼容层显示。": "El fondo de pantalla de vídeo se muestra a través de la capa de compatibilidad de fondos animados de rustyfiles.",
     "颜色同步出错：{0}": "Error de sincronización de color: {0}",
     "颜色同步已启用。": "La sincronización de color está activada.",
-    "颜色同步已开启，正在等待资源管理器背景效果。": "La sincronización de color está activada, esperando el efecto de fondo del Explorador."
+    "颜色同步已开启，正在等待资源管理器背景效果。": "La sincronización de color está activada, esperando el efecto de fondo del Explorador.",
+    "恢复桌面": "Restaurar el escritorio",
+    "已请求 rustyfiles 停用桌面覆盖": "Se pidió a rustyfiles que desactivara la cubierta del escritorio"
 }
