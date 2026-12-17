@@ -1252,6 +1252,22 @@ impl App {
             .to_string(),
             desktop_icons_hidden: coredesk_platform::shell_icons::desktop_icons_hidden(),
             rustyfiles: self.rustyfiles_status_dto(),
+            zones: coredesk_core::zones::Zone::ALL
+                .into_iter()
+                .map(|zone| {
+                    let state = self.zone_state(zone);
+                    coredesk_ipc::ZoneStatusDto {
+                        id: zone.token().to_string(),
+                        control: state.control_token().to_string(),
+                        withdrawn: state.withdrawn(),
+                        auto_sources: state
+                            .auto
+                            .iter()
+                            .map(|source| source.token().to_string())
+                            .collect(),
+                    }
+                })
+                .collect(),
         }
     }
 

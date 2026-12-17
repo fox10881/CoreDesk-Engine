@@ -85,6 +85,27 @@ pub struct StatusDto {
     /// builds predating the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rustyfiles: Option<RustyfilesStatusDto>,
+    /// Per-surface control state for every shell zone CoreDesk touches; empty in builds
+    /// predating the field.
+    #[serde(default)]
+    pub zones: Vec<ZoneStatusDto>,
+}
+
+/// One shell zone's control state in plain strings so the wire schema stays stable when the
+/// core enums grow variants.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneStatusDto {
+    /// `desktopFences` / `desktopWallpaper` / `desktopWidgets` / `taskbar` / `startMenu` /
+    /// `notificationCenter` / `explorerWindows`.
+    pub id: String,
+    /// The user's own control choice: `active` / `off` / `untilRestart`.
+    pub control: String,
+    /// Effectively paused right now — manually, through an integration, or both.
+    pub withdrawn: bool,
+    /// Integration tokens auto-holding the zone (e.g. `rustyfiles`).
+    pub auto_sources: Vec<String>,
 }
 
 /// The rustyfiles coexistence state in plain strings so the wire schema stays stable when the
