@@ -20,6 +20,7 @@ pub mod styles_fs;
 pub mod taskbar_themes;
 pub mod taskbar_widget_styles;
 pub mod updates;
+pub mod zones;
 
 pub use config_store::{ConfigStore, Lint, LintLevel, LoadOutcome};
 pub use date_group::{CivilDate, DateBucket, date_bucket};

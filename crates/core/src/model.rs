@@ -232,6 +232,11 @@ pub struct Settings {
     /// Off by default because it intentionally changes a third-party app's settings file.
     #[serde(default)]
     pub rustyfiles_color_sync: bool,
+    /// Per-zone user sovereignty over the Windows surfaces CoreDesk touches — the manual layer
+    /// of the coexistence model (`crate::zones`). Absent in every pre-existing file, and absent
+    /// means active everywhere: no user's shell changes until they open the page themselves.
+    #[serde(default, skip_serializing_if = "crate::zones::zone_settings_is_default")]
+    pub zones: crate::zones::ZoneSettings,
     /// Background fit mode for bundled theme assets: `false` = strict Cover (a
     /// uniform scale fills the screen, the overflowing axis crops); `true` =
     /// strict Contain (the whole frame centered and uncropped, the leftover
@@ -1024,6 +1029,7 @@ impl Default for Settings {
             fe_dark_rgba: "#78000000".to_string(),
             rustyfiles_integration: true,
             rustyfiles_color_sync: false,
+            zones: crate::zones::ZoneSettings::default(),
             contain_background: false,
             stretch_tolerance_pct: 0,
             active_theme_path: None,
