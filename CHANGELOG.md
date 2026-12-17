@@ -3,6 +3,117 @@
 All notable changes to CoreDesk Engine are documented here. This changelog
 covers the CoreDesk Engine era; earlier project history lives in git.
 
+## 1.3.5 — 2026-12-17
+
+### rustyfiles coexistence
+
+- **Surface yielding with notifications** — when the rustyfiles dock manages
+  the desktop, the taskbar, the Start menu or the notification entry points,
+  CoreDesk pauses exactly the conflicting feature (fences hide
+  compatibly, shell styling stands down) and posts a notification naming what
+  paused, then restores everything automatically when rustyfiles stops.
+  Per-part detection mirrors rustyfiles' own rules — the `dock_one_switch`
+  migration, invalid values read as off, and the `dock-parts.txt` failure
+  report — so a part that never started never silences a CoreDesk feature.
+- **Explorer color sync** — the opt-in synchronization writes CoreDesk's
+  Explorer glass colors into a CoreDesk-owned rustyfiles theme. A ping-pong
+  pair of theme folders forces rustyfiles to re-read on every real color
+  change (its `themes::set` exits early when the folder name is unchanged);
+  ownership markers restore the previously selected theme when the sync is
+  switched off, a hand-picked theme is never fought, and writes hold the
+  rustyfiles settings lock with one pristine backup and atomic replacement.
+  The dock and DirectLook are asked to reload over their pipes; the restart
+  notice for the main file-manager process stays latched until the stale
+  process actually exits.
+- **Live-wallpaper negotiation** — while rustyfiles' desktop cover is active,
+  CoreDesk enables rustyfiles' `desktop_live_wallpaper` host layer so video
+  keeps playing under the transparent cover. Ownership markers guarantee a
+  user-set value is never rewritten, and the enablement is cleaned up when
+  the cover or the video goes away.
+- **Folder opening routes through the file manager the user actually sees** —
+  double-clicking a fence folder while rustyfiles catches Explorer windows
+  launches rustyfiles directly with its own argument contract
+  (`/select,<path>`): no Explorer flash-and-close, no catch latency, and
+  hidden transient Explorer frames are no longer used as style anchors.
+- **Settings section + status reporting** — the rustyfiles section shows the
+  live coexistence state (running parts, conflicts, yields, color-sync
+  state, restart-needed notice) in all twelve languages, and
+  `coredesk-cli status` exposes the same observation for automation.
+- **Reclaim-desktop button** — while the cover owns the desktop, a Restore
+  the desktop button appears in Settings: one click writes
+  `shell_desktop_cover = false` with the same lock/backup/atomic discipline
+  and nudges the dock to reload, so the fences return within seconds — a
+  deliberate user command, free of ownership markers.
+- **Interop robustness** — the bridge worker survives poll panics, re-posts
+  observations dropped while the shell thread is busy, acquires abandoned
+  settings locks, discovers portable-install pipe names, resolves
+  rustyfiles' directories through the known-folder API so redirected
+  profiles match, and writes valid TOML control escapes and `#RRGGBBAA`
+  theme colors exactly per rustyfiles' parsing rules.
+
+### Taskbar resource widget
+
+- **A native Direct2D resource strip drawn on the taskbar band itself**, fed
+  by a 1 Hz PDH sampler — CPU, memory, GPU and network — with a settings
+  card, a JSON style catalog, three shipped descriptors (system, full,
+  network), localized context menus and a glass-capsule chrome whose rim
+  follows the wallpaper's dominant hue, lifted for dark-glass readability.
+
+### Media integration & widget styles
+
+- **GSMTC worker** — now-playing sessions are polled (title, artist, album
+  art as base64) and transport commands routed through the visualizer's
+  `mediaInfo`/`mediaCmd` channel, with generated `windows-future` bindings.
+- **Music visualizer style** — album art, transport controls and
+  audio-reactive bars that scale-fit the host window.
+- **Glass Clock style** — a frosted face with backdrop-adaptive ink that
+  fills the host window, digits reading left-to-right in RTL locales.
+
+### Security hardening
+
+A full review cycle landed in this release:
+
+- **Hosted WebViews locked down** — page-initiated navigation and popups are
+  blocked everywhere, navigation is gated by a per-navigation token rather
+  than a URI match, devtools/script dialogs/browser accelerators are
+  disabled, and the swapped `get_/put_` slots in the WebView2 event-args
+  vtables are fixed.
+- **`WM_COPYDATA` authenticated** — TAP resident doors authenticate senders,
+  including inside AppContainer hosts via the staged pid, and cap payload
+  sizes at the door.
+- **Shell respawn handling tightened** — `TaskbarCreated` is corroborated
+  before counting a shell respawn, `restart_explorer` re-verifies the staged
+  image before every kill/inject and respawns by absolute path with bounded
+  retries, and system binaries launch by absolute path only.
+- **Memory-safety fixes** — a message `lparam` is no longer dereferenced as
+  an owned `Box` pointer, video frame copies are bounded in the decoders,
+  and the tap styler's `{{expr}}` parser recursion depth is capped.
+- **Information hygiene** — the compat report redacts the user-profile path
+  from log tails, `openUrl` requires a host boundary after the allowlisted
+  origin, `theme.import` requires an absolute path, crash-dump retention is
+  capped at the eight most recent, and `COREDESK_EBM_DLL` is confined to
+  debug builds.
+
+### Fixes
+
+- **DXGI factory vtable slots read correctly** — scan-out adapter detection
+  indexed the wrong slots and could crash; fixed with a regression test.
+- **Video wallpaper survives display/power re-enumeration** — retiring the
+  video is deferred across monitor and power rebinding instead of dropping
+  the wallpaper for good.
+- Taskbar widget strip cleared before each 1 Hz redraw; PDH array buffers
+  rounded up correctly; the post-1.3.4 tray-styling experiment reverted to
+  the shipped behavior.
+
+### Support tooling
+
+- **Compatibility report** — `coredesk-cli compat report` generates an
+  anonymized build/style/incident report; the share flow pre-fills a GitHub
+  issue in one step with a clipboard fallback for over-long URLs, and the
+  `NoDiag` crash-breaker prompt offers it once per incident.
+- **`COMPATIBILITY.md`** — a public tested-build matrix that the release
+  notes now quote automatically.
+
 ## 1.3.4 — 2026-11-17
 
 ### Shell Hardening

@@ -15,6 +15,7 @@ top of that self-healing.
 
 | App version | Windows build | UBR | Result | Date | Source |
 |---|---|---|---|---|---|
+| 1.3.5 | 26300 | 10251 | Stable — taskbar styling live (then correctly yielded while the rustyfiles dock owns the shell), full rustyfiles coexistence cycle verified end-to-end: surface yield/restore with notifications, color-sync theme ping-pong, live-wallpaper negotiation, folder routing, reclaim-desktop button, zero `NoDiag` trips | 2026-12-17 | dev |
 | 1.3.5 | 26300 | 9974 | Stable — taskbar/Start/Notification Center (incl. `ShellExperienceHost`)/Quick Settings all styled, glass taskbar widget live-verified, zero `NoDiag` trips | 2026-11-20 | dev |
 | 1.3.4 | 26300 | 9974 | Stable — taskbar/Start/Notification Center/Quick Settings all styled, zero `NoDiag` trips | 2026-11-17 | dev |
 
