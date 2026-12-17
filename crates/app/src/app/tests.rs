@@ -270,6 +270,34 @@ mod ipc {
     }
 
     #[test]
+    fn zone_paths_are_visible_and_patchable_even_when_all_default() {
+        // The file keeps `zones` out while everything is active (skip-serializing the default),
+        // but the IPC view must still show the whole table: otherwise the first `off` a user
+        // ever writes is rejected as an unknown path precisely because nothing was written yet.
+        let current = Settings::default();
+        let visible = visible_settings_json(&current).unwrap();
+        assert_eq!(
+            visible.pointer("/zones/desktopWidgets"),
+            Some(&json!("active")),
+            "{visible}"
+        );
+        let patched = patch_settings_path(&current, "zones.desktopWidgets", json!("off")).unwrap();
+        assert_eq!(
+            patched.zones.desktop_widgets,
+            coredesk_core::zones::ZoneMode::Off
+        );
+        assert_eq!(
+            patched.zones.taskbar,
+            coredesk_core::zones::ZoneMode::Active
+        );
+        // The session-only snooze is deliberately not a persisted mode: writing it through the
+        // file path fails validation instead of silently surviving a crash.
+        let err =
+            patch_settings_path(&current, "zones.taskbar", json!("untilRestart")).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+    }
+
+    #[test]
     fn settings_patch_rejects_unknown_keys_with_the_valid_ones() {
         let err = patch_settings_path(&Settings::default(), "peek.nope", json!(1)).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidPath);

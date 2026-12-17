@@ -260,6 +260,15 @@ fn invalid_path(root: &Value, path: &str) -> IpcError {
 /// `coredesk_core::UNUSED_SETTINGS` (the file keeps them for older versions; nothing reads them).
 pub(super) fn visible_settings_json(settings: &Settings) -> std::result::Result<Value, IpcError> {
     let mut root = to_json(settings)?;
+    // The file drops `zones` while everything is active (skip-serializing the default), but the
+    // IPC view is a control surface, not a file mirror: the whole table stays visible so the
+    // first `off` a user ever writes is not rejected as an unknown path precisely because
+    // nothing was written yet.
+    if root.get("zones").is_none()
+        && let Some(obj) = root.as_object_mut()
+    {
+        obj.insert("zones".to_string(), to_json(&settings.zones)?);
+    }
     for path in coredesk_core::UNUSED_SETTINGS {
         let pointer = dotted_to_pointer(path);
         if let Some((parent, key)) = pointer.rsplit_once('/')
@@ -269,6 +278,28 @@ pub(super) fn visible_settings_json(settings: &Settings) -> std::result::Result<
         }
     }
     Ok(root)
+}
+
+/// The patch target for a visible-validated dotted path, materializing skip-if-default gaps
+/// on the way down: intermediate missing objects become `{}` and a missing leaf becomes
+/// `Null` (immediately overwritten by the caller). `None` only when a node that exists is
+/// not an object — unreachable for a path the visible view validated, kept for defense.
+fn materialize_slot<'a>(node: &'a mut Value, segments: &[&str]) -> Option<&'a mut Value> {
+    let (first, rest) = segments.split_first()?;
+    if node.get(first).is_none() {
+        let gap = if rest.is_empty() {
+            Value::Null
+        } else {
+            json!({})
+        };
+        node.as_object_mut()?.insert((*first).to_string(), gap);
+    }
+    let child = node.get_mut(first)?;
+    if rest.is_empty() {
+        Some(child)
+    } else {
+        materialize_slot(child, rest)
+    }
 }
 
 pub(super) fn patch_settings_path(
@@ -293,10 +324,22 @@ pub(super) fn patch_settings_path(
         }
         root = value;
     } else {
-        let Some(slot) = root.pointer_mut(&pointer) else {
-            return Err(invalid_path(&root, path));
+        // Skip-if-default fields (`zones`, `videoMasterPath`, `widgetParams`, ...) are absent
+        // from the serialization precisely until someone writes them — so the patch target
+        // materializes the gap the visible view already validated, instead of refusing the
+        // first write that would create the key. Unreachable in practice for a visible-valid
+        // path; the error is for the defense in depth, not the user.
+        let segments: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
+        let written = match materialize_slot(&mut root, &segments) {
+            Some(slot) => {
+                *slot = value;
+                true
+            }
+            None => false,
         };
-        *slot = value;
+        if !written {
+            return Err(invalid_path(&visible, path));
+        }
     }
     let mut settings: Settings = serde_json::from_value(root).map_err(|e| {
         IpcError::new(
