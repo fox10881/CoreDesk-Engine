@@ -73,6 +73,7 @@ impl Zone {
 /// The user's per-zone choice as written to disk. `UntilRestart` is deliberately absent here:
 /// it is a runtime snooze that must not survive a crash, so it is never persisted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ZoneMode {
     #[default]
@@ -83,6 +84,7 @@ pub enum ZoneMode {
 /// Per-zone user control, all seven explicit so a malformed or partial file degrades to active
 /// zone by zone instead of dropping the whole table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, rename_all = "camelCase")]
 pub struct ZoneSettings {
     pub desktop_fences: ZoneMode,
