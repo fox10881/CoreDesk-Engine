@@ -80,7 +80,7 @@ impl App {
         edges
     }
 
-    fn apply_zone_edge(&mut self, zone: Zone, edge: ZoneTransition) {
+    pub(super) fn apply_zone_edge(&mut self, zone: Zone, edge: ZoneTransition) {
         match edge {
             ZoneTransition::Withdraw => {
                 tracing::info!(?zone, "withdrawing CoreDesk zone");
@@ -197,6 +197,30 @@ impl App {
                 self.withdraw_zone(zone);
             }
         }
+    }
+
+    /// The zones page's dropdown: `active` / `off` / `untilRestart`. The snooze mutates first
+    /// so the `off → untilRestart` path never resumes for a frame in between; the persisted
+    /// half then rides the canonical settings write, whose own diff drives the manual edges.
+    /// No notification: the user just clicked — the visible result is the confirmation.
+    pub(super) fn set_zone_control(&mut self, zone: Zone, choice: &str) {
+        let snooze = choice == "untilRestart";
+        if self.zone_runtime.get(&zone).is_some_and(|r| r.snoozed) != snooze {
+            self.drive_zone_change(|app| {
+                app.zone_runtime.entry(zone).or_default().snoozed = snooze;
+            });
+        }
+        let persisted = if choice == "off" {
+            ZoneMode::Off
+        } else {
+            ZoneMode::Active
+        };
+        if self.state.config.settings.zones.mode(zone) != persisted {
+            let mut new = self.state.config.settings.clone();
+            new.zones.set(zone, persisted);
+            self.apply_settings(new);
+        }
+        self.push_settings_state();
     }
 
     pub(super) fn start_rustyfiles_bridge(&mut self) {
@@ -419,6 +443,26 @@ impl App {
         if let Some(tray) = &self.tray {
             tray.show_info("CoreDesk Engine", text, false);
         }
+    }
+
+    /// The zones page's live data: every zone's user control, its effective withdrawal, and
+    /// who auto-holds it. The dropdown binds to `control` — never to `withdrawn`, which is
+    /// status text — so an auto yield never rewrites the user's own choice under their finger.
+    pub(super) fn zones_status_json(&self) -> serde_json::Value {
+        serde_json::json!(
+            Zone::ALL
+                .into_iter()
+                .map(|z| {
+                    let state = self.zone_state(z);
+                    serde_json::json!({
+                        "id": z.token(),
+                        "control": state.control_token(),
+                        "withdrawn": state.withdrawn(),
+                        "autoSources": state.auto.iter().map(|s| s.token()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        )
     }
 
     pub(super) fn rustyfiles_status_json(&self) -> serde_json::Value {

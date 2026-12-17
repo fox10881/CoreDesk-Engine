@@ -83,7 +83,7 @@ pub enum ZoneMode {
 /// Per-zone user control, all seven explicit so a malformed or partial file degrades to active
 /// zone by zone instead of dropping the whole table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ZoneSettings {
     pub desktop_fences: ZoneMode,
     pub desktop_wallpaper: ZoneMode,

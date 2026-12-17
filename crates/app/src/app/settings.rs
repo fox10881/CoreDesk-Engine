@@ -1610,6 +1610,7 @@ impl App {
             "accent": accent,
             "update": self.update_json(),
             "rustyfiles": self.rustyfiles_status_json(),
+            "zones": self.zones_status_json(),
             "peekHotkey": self.peek_hotkey_json(),
             "themeDirty": self.theme_dirty.get(),
             // Start Menu Style dropdown: only {id, label} reach the page — the
@@ -2019,6 +2020,16 @@ impl App {
                         self.export_theme_to(Path::new(p));
                     }
                 }
+                Some("setZoneControl") => {
+                    let zone = v
+                        .get("zone")
+                        .and_then(|x| x.as_str())
+                        .and_then(coredesk_core::zones::Zone::from_token);
+                    let choice = v.get("choice").and_then(|x| x.as_str()).unwrap_or("active");
+                    if let Some(zone) = zone {
+                        self.set_zone_control(zone, choice);
+                    }
+                }
                 Some("rustyfilesReclaimDesktop") => {
                     // "Give me my desktop back": the bridge worker writes rustyfiles' cover
                     // switch off with the full lock/backup discipline and nudges the dock;
@@ -2380,6 +2391,14 @@ impl App {
         if new == old {
             return;
         }
+        // Zone edges are computed across the landing below: the manual half of zone control
+        // arrives through this diff from every path — the page's dropdown, a `.cde` theme, an
+        // import, the CLI — so this is the one place that covers them all.
+        let zone_states_before: Vec<(coredesk_core::zones::Zone, coredesk_core::zones::ZoneState)> =
+            coredesk_core::zones::Zone::ALL
+                .into_iter()
+                .map(|z| (z, self.zone_state(z)))
+                .collect();
         // Hand-edits to the sidecar files made while the app runs: entries
         // the app never touched since the recorded baseline are rebuilt
         // from disk (a revert-to-baseline counts), so a modder's tweak —
@@ -2770,6 +2789,12 @@ impl App {
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
         self.state.config.settings = new;
+        // Zone edges first: every reaction below reads gates that must already reflect the
+        // new withdrawal state, and a withdrawn zone's own features must never re-arm here.
+        for (zone, before) in zone_states_before {
+            let edge = coredesk_core::zones::transition(&before, &self.zone_state(zone));
+            self.apply_zone_edge(zone, edge);
+        }
         self.refresh_language();
         self.state.mark_dirty();
         self.schedule_save();
