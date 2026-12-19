@@ -190,10 +190,10 @@ function fit() {
 addEventListener('resize', fit); fit();
 
 function draw(now) {
-  raf = requestAnimationFrame(draw);
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (snap.paused) { document.body.classList.add('paused'); frozen = true; raf = 0; return; }
   if (frozen) { document.body.classList.remove('paused'); frozen = false; }
+  raf = requestAnimationFrame(draw);
   const w = viz.width, h = viz.height, bw = w / BANDS;
   vctx.clearRect(0, 0, w, h);
   for (let i = 0; i < BANDS; i++) {
