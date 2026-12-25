@@ -578,6 +578,7 @@ impl App {
         // What the file (plus the desktop-path migration) wants the settings to be. The Store
         // edition's startup switch is Windows': a file does not change it (nor open its page).
         let mut new_settings = self.state.config.settings.clone();
+        let file_per_resolution_layouts = new_settings.per_resolution_layouts;
         if coredesk_platform::process::is_packaged() {
             new_settings.autostart = old_settings.autostart;
         }
@@ -597,6 +598,12 @@ impl App {
             new_settings.rustyfiles_integration = old_settings.rustyfiles_integration;
             new_settings.rustyfiles_color_sync = old_settings.rustyfiles_color_sync;
         }
+        // The first relayout below still sees the file's copy of this preference. When the
+        // user's global preference was preserved over it, reseat once more after the settings
+        // diff lands so a theme cannot briefly resurrect per-mode layout switching.
+        let relayout_preserved_layout_matching =
+            matches!(source, ConfigSource::Theme | ConfigSource::Retune)
+                && new_settings.per_resolution_layouts != file_per_resolution_layouts;
         self.sync_desktop_if_available("config adopted");
         // `.cde` manifests bind fence contents to this desktop's actual files (names that
         // match nothing are dropped); a theme's folder portal whose directory is missing
@@ -617,6 +624,9 @@ impl App {
         // cells update exactly as if the user had changed them on the page.
         self.state.config.settings = old_settings;
         self.apply_settings(new_settings);
+        if relayout_preserved_layout_matching {
+            self.relayout_from_state();
+        }
         // apply_settings only refreshes on a visual / icon diff; a wholesale swap (per-fence
         // tint, layouts) needs these regardless.
         self.sync_peek_hotkey();
