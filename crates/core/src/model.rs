@@ -133,6 +133,11 @@ pub struct Settings {
     /// A rectangle drawn on the empty desktop that touches no fence offers 「在此新建栅栏」.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
+    /// Keep a separate fence layout for every resolution/scale a monitor runs at. Off makes
+    /// one monitor set share its layout across display modes; streaming apps, games and
+    /// full-screen video often flip those modes only temporarily.
+    #[serde(default = "default_true")]
+    pub per_resolution_layouts: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -1008,6 +1013,7 @@ impl Default for Settings {
             hide_real_icons: true,
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
+            per_resolution_layouts: true,
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
             zorder: ZOrderSetting::InsertAboveHost,
@@ -2389,26 +2395,41 @@ impl Layout {
     }
 }
 
+/// The layout for the connected `monitors` at their current resolution and scale. See
+/// [`layout_for_matching_mode`] for the matching rules.
+pub fn layout_for(layouts: &[Layout], monitors: &[WorkArea]) -> Option<LayoutMatch> {
+    layout_for_matching_mode(layouts, monitors, true)
+}
+
 /// The layout for the connected `monitors`: one whose saved monitors are all found among them,
 /// one each. A saved monitor is found by its id; else by model when exactly one saved and one
 /// connected monitor left are that model (another port or a dock gives a monitor a new
 /// instance); else, when either side has no EDID model (files from 0.1.3 and earlier saved
-/// only GDI names), by GDI name. Each must also run at the resolution and scale it was saved
-/// at. The layout with the most monitors found by id wins, then the one that knows the
-/// resolutions over one saved without them.
-pub fn layout_for(layouts: &[Layout], monitors: &[WorkArea]) -> Option<LayoutMatch> {
-    let mut best: Option<((usize, usize), LayoutMatch)> = None;
+/// only GDI names), by GDI name. With `match_mode` each must also run at the resolution and
+/// scale it was saved at. The layout with the most monitors found by id wins, then the one
+/// that knows the resolutions over one saved without them; a tie goes to the one shown last.
+pub fn layout_for_matching_mode(
+    layouts: &[Layout],
+    monitors: &[WorkArea],
+    match_mode: bool,
+) -> Option<LayoutMatch> {
+    let mut best: Option<((usize, usize, u64), LayoutMatch)> = None;
     for (index, l) in layouts.iter().enumerate() {
         let Some((pairs, by_id)) = pair_monitors(&l.fingerprint, monitors) else {
             continue;
         };
         let saved = l.fingerprint.iter().zip(&pairs);
-        if !saved.clone().all(|(m, &j)| m.same_mode(&monitors[j])) {
+        if match_mode && !saved.clone().all(|(m, &j)| m.same_mode(&monitors[j])) {
             continue;
         }
         let score = (
             by_id,
-            l.fingerprint.iter().filter(|m| m.knows_mode()).count(),
+            if match_mode {
+                l.fingerprint.iter().filter(|m| m.knows_mode()).count()
+            } else {
+                0
+            },
+            l.shown,
         );
         if best.as_ref().is_some_and(|(b, _)| *b >= score) {
             continue;
@@ -2544,6 +2565,15 @@ impl Config {
     /// See [`layout_for`].
     pub fn layout_for(&self, monitors: &[WorkArea]) -> Option<LayoutMatch> {
         layout_for(&self.layouts, monitors)
+    }
+
+    /// See [`layout_for_matching_mode`].
+    pub fn layout_for_matching_mode(
+        &self,
+        monitors: &[WorkArea],
+        match_mode: bool,
+    ) -> Option<LayoutMatch> {
+        layout_for_matching_mode(&self.layouts, monitors, match_mode)
     }
 
     /// See [`last_shown`].
@@ -3698,6 +3728,38 @@ mod tests {
             1
         );
         assert_eq!(layout_for(&both, &[at(1920, 1080, 96)]).unwrap().index, 0);
+    }
+
+    #[test]
+    fn mode_insensitive_matching_prefers_the_layout_shown_last() {
+        let at = |w: i32, h: i32, dpi: u32| WorkArea {
+            right: w,
+            bottom: h - 48,
+            mon_right: w,
+            mon_bottom: h,
+            dpi,
+            ..monitor("GSM7787#A", D1)
+        };
+        let big = at(3840, 2160, 192);
+        let small = at(1920, 1080, 96);
+        let mut high = Layout {
+            fingerprint: vec![MonitorIdentity::of(&big)],
+            ..saved(&[])
+        };
+        high.shown = 5;
+        let mut low = Layout {
+            fingerprint: vec![MonitorIdentity::of(&small)],
+            ..saved(&[])
+        };
+        low.shown = 2;
+        let layouts = [high, low];
+        assert_eq!(layout_for(&layouts, &[small.clone()]).unwrap().index, 1);
+        assert_eq!(
+            layout_for_matching_mode(&layouts, &[small], false)
+                .unwrap()
+                .index,
+            0
+        );
     }
 
     #[test]

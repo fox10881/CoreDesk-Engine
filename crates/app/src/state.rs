@@ -554,7 +554,10 @@ impl AppState {
     /// them: every monitor set shows the same fences, a layout keeps where they sit. Fences
     /// with no spot on these monitors yet are left in [`Self::unplaced`].
     pub fn ensure_layout(&mut self) {
-        let found = self.config.layout_for(&self.work_areas);
+        let match_mode = self.config.settings.per_resolution_layouts;
+        let found = self
+            .config
+            .layout_for_matching_mode(&self.work_areas, match_mode);
         let target = match &found {
             Some(m) => {
                 self.update_monitors(m);
@@ -699,17 +702,23 @@ impl AppState {
 
     /// The matched layout takes the connected monitors as they are: one found under another id
     /// (another port, or a file that saved GDI names) takes the new id there and in its fences'
-    /// geometry, and a layout saved without resolutions takes the current ones.
+    /// geometry. Resolution and scale follow too while layouts are mode-specific; a shared
+    /// layout keeps its original mode stamp instead of rewriting it on every temporary flip.
     fn update_monitors(&mut self, found: &coredesk_core::LayoutMatch) {
+        let track_mode = self.config.settings.per_resolution_layouts;
         let layout = &mut self.config.layouts[found.index];
         for (saved, &j) in layout.fingerprint.iter_mut().zip(&found.pairs) {
             let now = MonitorIdentity::of(&self.work_areas[j]);
             let differs = saved.device_path != now.device_path
                 || saved.gdi_name != now.gdi_name
-                || saved.screen_px != now.screen_px
-                || saved.dpi != now.dpi;
+                || (track_mode && (saved.screen_px != now.screen_px || saved.dpi != now.dpi));
             if differs {
-                *saved = now;
+                let mut next = now;
+                if !track_mode {
+                    next.screen_px = saved.screen_px;
+                    next.dpi = saved.dpi;
+                }
+                *saved = next;
                 self.dirty = true;
             }
         }
@@ -3038,6 +3047,33 @@ mod tests {
         state.work_areas = vec![monitor(id, 0, 1920, 1032, 96)];
         state.ensure_layout();
         assert_eq!(state.layout, 1);
+        let g = &state.fence(first).unwrap().geometry;
+        assert_eq!((g.x, g.y), (20.0, 20.0));
+    }
+
+    /// With `perResolutionLayouts` off a temporary resolution flip keeps using the same
+    /// layout: no second set of spots appears, and a move is the one spot every mode shares.
+    #[test]
+    fn shared_resolution_layout_keeps_one_spot() {
+        let id = "GSM7787#5&2C948443&0&UID24832";
+        let mut state = state_on(vec![monitor(id, 0, 3840, 2064, 192)]);
+        state.config.settings.per_resolution_layouts = false;
+        let first = state.fences()[0].id;
+        let mode_stamp = state.config.layouts[0].fingerprint[0].clone();
+
+        state.work_areas = vec![monitor(id, 0, 1920, 1032, 96)];
+        state.ensure_layout();
+        assert_eq!((state.layout, state.config.layouts.len()), (0, 1));
+        assert!(state.unplaced.is_empty());
+        assert_eq!(
+            state.config.layouts[0].fingerprint[0].screen_px,
+            mode_stamp.screen_px
+        );
+        state.set_fence_bounds(first, rect(20, 20, 300, 200), false, 200, (0.0, 0.0));
+
+        state.work_areas = vec![monitor(id, 0, 3840, 2064, 192)];
+        state.ensure_layout();
+        assert_eq!((state.layout, state.config.layouts.len()), (0, 1));
         let g = &state.fence(first).unwrap().geometry;
         assert_eq!((g.x, g.y), (20.0, 20.0));
     }

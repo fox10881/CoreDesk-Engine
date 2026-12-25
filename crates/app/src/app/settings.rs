@@ -593,6 +593,7 @@ impl App {
             new_settings.eco_mode = old_settings.eco_mode;
             new_settings.eco_banner_dismissed = old_settings.eco_banner_dismissed;
             new_settings.wallpaper_res_cap = old_settings.wallpaper_res_cap.clone();
+            new_settings.per_resolution_layouts = old_settings.per_resolution_layouts;
             new_settings.rustyfiles_integration = old_settings.rustyfiles_integration;
             new_settings.rustyfiles_color_sync = old_settings.rustyfiles_color_sync;
         }
@@ -2784,6 +2785,7 @@ impl App {
             || new.secondary_offset_x != old.secondary_offset_x
             || new.secondary_offset_y != old.secondary_offset_y
             || new.secondary_offset_target != old.secondary_offset_target;
+        let layout_matching_changed = new.per_resolution_layouts != old.per_resolution_layouts;
         let res_cap_changed = new.wallpaper_res_cap != old.wallpaper_res_cap;
         let eco_changed = new.eco_mode != old.eco_mode;
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
@@ -2823,6 +2825,11 @@ impl App {
         }
         if inbox_hiding_changed {
             self.sync_inbox_window();
+        }
+        if layout_matching_changed {
+            // Which saved layout represents these monitors changes immediately; re-seat the
+            // windows instead of waiting for the next display-mode flip or restart.
+            self.relayout_from_state();
         }
         if eco_changed {
             let s = self.state.config.settings.clone();
