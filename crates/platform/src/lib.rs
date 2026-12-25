@@ -118,6 +118,7 @@ pub mod store;
 pub mod sysparams;
 pub mod tap;
 pub mod taskbar_area;
+pub mod taskbar_hide;
 pub mod taskbar_styler;
 pub mod theme;
 pub mod tooltip;
