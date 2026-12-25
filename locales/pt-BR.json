@@ -251,6 +251,8 @@
     "已随壁纸保存": "Salvo com o papel de parede",
     "保存快照": "Salvar instantâneo",
     "多显示器": "Vários monitores",
+    "按分辨率记住栅栏布局": "Lembrar layouts de cercas por resolução",
+    "开启后，同一显示器在不同分辨率或缩放下使用独立布局；关闭后共享同一布局，适合游戏或串流临时切换显示模式": "Quando ativado, cada resolução ou escala da mesma tela usa um layout próprio; quando desativado, a tela compartilha um único layout durante mudanças temporárias de modo causadas por jogos ou streaming",
     "交换两个显示器上的栅栏": "Trocar grupos entre dois monitores",
     "第一个显示器": "Primeiro monitor",
     "第二个显示器": "Segundo monitor",

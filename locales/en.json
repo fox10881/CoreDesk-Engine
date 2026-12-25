@@ -259,6 +259,8 @@
     "已随壁纸保存": "Saved with wallpaper",
     "保存快照": "Save snapshot",
     "多显示器": "Multiple displays",
+    "按分辨率记住栅栏布局": "Remember fence layouts per resolution",
+    "开启后，同一显示器在不同分辨率或缩放下使用独立布局；关闭后共享同一布局，适合游戏或串流临时切换显示模式": "When on, each resolution or scaling level of the same display uses its own layout; when off, the display shares one layout across temporary mode changes from games or streaming",
     "交换两个显示器上的栅栏": "Swap fences between two displays",
     "第一个显示器": "First display",
     "第二个显示器": "Second display",

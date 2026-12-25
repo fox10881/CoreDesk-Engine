@@ -259,6 +259,8 @@
     "已随壁纸保存": "Enregistré avec le fond d'écran",
     "保存快照": "Enregistrer l’instantané",
     "多显示器": "Plusieurs écrans",
+    "按分辨率记住栅栏布局": "Mémoriser la disposition des clôtures par résolution",
+    "开启后，同一显示器在不同分辨率或缩放下使用独立布局；关闭后共享同一布局，适合游戏或串流临时切换显示模式": "Activé, chaque résolution ou échelle d’un même écran utilise sa propre disposition ; désactivé, l’écran partage une seule disposition pendant les changements de mode temporaires liés aux jeux ou à la diffusion",
     "交换两个显示器上的栅栏": "Échanger les groupes entre deux écrans",
     "第一个显示器": "Premier écran",
     "第二个显示器": "Deuxième écran",

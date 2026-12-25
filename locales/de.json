@@ -251,6 +251,8 @@
     "已随壁纸保存": "Mit Hintergrundbild gespeichert",
     "保存快照": "Momentaufnahme speichern",
     "多显示器": "Mehrere Bildschirme",
+    "按分辨率记住栅栏布局": "Fence-Layouts pro Auflösung merken",
+    "开启后，同一显示器在不同分辨率或缩放下使用独立布局；关闭后共享同一布局，适合游戏或串流临时切换显示模式": "Wenn aktiviert, verwendet dieselbe Anzeige bei jeder Auflösung oder Skalierung ein eigenes Layout; wenn deaktiviert, wird ein Layout über temporäre Moduswechsel durch Spiele oder Streaming hinweg gemeinsam genutzt",
     "交换两个显示器上的栅栏": "Bereiche zwischen zwei Bildschirmen tauschen",
     "第一个显示器": "Erster Bildschirm",
     "第二个显示器": "Zweiter Bildschirm",

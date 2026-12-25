@@ -255,6 +255,8 @@
     "快照名称（可选）": "Nome dell'istantanea (facoltativo)",
     "保存快照": "Salva istantanea",
     "多显示器": "Più monitor",
+    "按分辨率记住栅栏布局": "Ricorda layout delle recinzioni per risoluzione",
+    "开启后，同一显示器在不同分辨率或缩放下使用独立布局；关闭后共享同一布局，适合游戏或串流临时切换显示模式": "Se attivo, ogni risoluzione o scala dello stesso schermo usa un layout separato; se disattivo, lo schermo condivide un solo layout durante i cambi temporanei di modalità causati da giochi o streaming",
     "交换两个显示器上的栅栏": "Scambia i riquadri tra due monitor",
     "第一个显示器": "Primo monitor",
     "第二个显示器": "Secondo monitor",
