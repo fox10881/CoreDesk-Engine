@@ -101,11 +101,37 @@ pub fn safe_to_show(rec: &HideRecord, facts: &WindowFacts) -> bool {
 /// Whether the host process recorded in the state file is provably dead. `None` means we
 /// cannot tell (the process cannot be opened) — treated as dead only when the pid is gone
 /// entirely, which is what the inability to open a process of our own session user means in
-/// practice. The creation-time comparison is the reuse defense.
+/// practice. The creation-time comparison is the reuse defense — and the exit-code probe is
+/// the zombie defense: a freshly-killed process object lingers for as long as anyone (the
+/// killer's shell, WMI, the watchdog's own spawn bookkeeping) holds a handle on it, opening
+/// fine with a matching creation time, so creation-time alone cannot tell dead from alive.
 pub fn host_is_dead(state: &HideState) -> bool {
     match process_creation_time(state.host_pid) {
-        Some(created) => created != state.host_pid_created,
+        Some(created) if created == state.host_pid_created => !process_still_active(state.host_pid),
+        Some(_) => true, // pid recycled since the hide — the original host is gone
         None => true,
+    }
+}
+
+/// Whether the process is still running (`GetExitCodeProcess` reports STILL_ACTIVE). The
+/// exit code of a terminated process is its real one even while the object lingers as a
+/// zombie, which is exactly what a creation-time probe cannot see. `None`/failure answers
+/// conservatively — treated as active by the caller's match arm only when unreachable;
+/// here false means "not provably alive".
+fn process_still_active(pid: u32) -> bool {
+    windows_core::link!("kernel32.dll" "system" fn GetExitCodeProcess(process: bindings::HANDLE, code: *mut u32) -> windows_core::BOOL);
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain FFI calls; the opened handle is closed before returning.
+    unsafe {
+        let process = bindings::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if process.0.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(process, &mut code);
+        let _ = bindings::CloseHandle(process);
+        ok.as_bool() && code == STILL_ACTIVE
     }
 }
 
@@ -609,5 +635,57 @@ mod tests {
         std::fs::write(state_path(&dir), serde_json::to_vec(&state).unwrap()).unwrap();
         assert!(read_state(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn live_state(pid: u32) -> Option<HideState> {
+        Some(HideState {
+            version: STATE_VERSION,
+            host_pid: pid,
+            host_pid_created: process_creation_time(pid)?,
+            pending_restore: true,
+            windows: vec![],
+        })
+    }
+
+    #[test]
+    fn the_current_process_is_not_dead() {
+        let state = live_state(std::process::id()).expect("own process opens");
+        assert!(!host_is_dead(&state));
+    }
+
+    #[test]
+    fn a_never_existing_pid_is_dead() {
+        // 0xFFFFFF00 is outside the pid space Windows assigns — nothing ever lives there.
+        let state = HideState {
+            version: STATE_VERSION,
+            host_pid: 0xFFFFFF00,
+            host_pid_created: 1,
+            pending_restore: true,
+            windows: vec![],
+        };
+        assert!(host_is_dead(&state));
+    }
+
+    #[test]
+    fn a_killed_child_is_dead_even_while_its_object_lingers() {
+        // The zombie regression: a killed process keeps its creation time and stays openable
+        // for as long as a handle is held (here: the parent owns the Child handle the whole
+        // time) — creation time alone must never mean "alive".
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let pid = child.id();
+        let Some(state) = live_state(pid) else {
+            let _ = child.kill();
+            return; // cannot read the child at all — the test proves nothing on this box
+        };
+        assert!(!host_is_dead(&state), "the live child must read as alive");
+        child.kill().expect("kill ping");
+        let _ = child.wait();
+        assert!(host_is_dead(&state), "the killed child is dead even though the object lingers");
     }
 }
