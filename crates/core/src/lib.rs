@@ -2,6 +2,7 @@
 //! This crate must never depend on Windows APIs so it can be unit-tested anywhere.
 
 pub mod adaptive;
+pub mod band_style;
 pub mod base64;
 pub mod brand;
 pub mod cde_theme;
