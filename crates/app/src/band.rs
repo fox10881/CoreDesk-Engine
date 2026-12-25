@@ -1,0 +1,773 @@
+//! The native band: CoreDesk's own taskbar surface, drawn from scratch while
+//! Explorer's real taskbar stays hidden-but-alive underneath (design:
+//! `docs/NATIVE_TASKBAR.md`, milestone M1). Architecture is the taskbar
+//! widget's, grown to a full-width strip: one `WS_POPUP | WS_EX_NOACTIVATE`
+//! window composited through a [`Panel`], parked over the strip the hidden
+//! taskbar still reserves in the work area.
+//!
+//! M1 scope — the structural bar:
+//! - bar material, edge hairline, start button (themed image or fallback
+//!   logo) and a clock, all distilled from the active taskbar style by
+//!   [`coredesk_core::band_style`];
+//! - clicks drive the *native* flyouts, which keep their own injected
+//!   styling untouched: start toggles with a lone `LWin` injection, the
+//!   clock opens the notification center (`Win+N`);
+//! - a fullscreen window covering the strip hides the band (same rule the
+//!   resource widget applies — a game must never see it).
+//!
+//! What M1 deliberately lacks: task buttons (M2), tray icons (M3), jump
+//! lists (M4). The empty center/right areas are honest blank bar.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use coredesk_core::band_style::{BandStyle, Material};
+use coredesk_platform::window::{
+    self, ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
+};
+use coredesk_platform::{HWND, RECT, desktop, monitors, msg, taskbar_area};
+use coredesk_render::{
+    Bitmap, ColorF, FontWeight, Panel, Rect, RenderStack, RoundedRect, TextAlignment, TextFormat,
+    TextLayout, Vector2,
+};
+use windows_composition::{ContainerVisual, DesktopWindowTarget};
+use windows_core::Result;
+
+use crate::commands::{Command, CommandQueue};
+
+pub const BAND_CLASS: &str = "CoreDeskEngine.NativeBand";
+
+const TIMER_TICK: usize = 1;
+const TIMER_TRACK: usize = 2;
+const TICK_MS: u32 = 1_000;
+const TRACK_MS: u32 = 500;
+
+const VK_LWIN: u8 = 0x5B;
+const VK_N: u8 = 0x4E;
+
+/// Fallback strip height in DIPs when the hidden taskbar's rect cannot be
+/// read (Explorer mid-restart) — the stock Windows 11 taskbar height.
+const FALLBACK_HEIGHT_DIP: f32 = 48.0;
+/// Clock strip width in DIPs — room for "11:59 PM" over a short date.
+const CLOCK_WIDTH_DIP: f32 = 78.0;
+/// Padding between the clock text and the screen edge.
+const CLOCK_MARGIN_DIP: f32 = 10.0;
+
+/// What a click/hover hit: the band's interactive regions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Start,
+    Clock,
+    Bar,
+}
+
+struct Core {
+    window: Option<Window>,
+    _target: Option<DesktopWindowTarget>,
+    root: Option<ContainerVisual>,
+    panel: Option<Panel>,
+    style: BandStyle,
+    /// Decoded start-button image (premultiplied BGRA), scaled for the strip.
+    start_img: Option<coredesk_render::Image>,
+    /// Uploaded bitmap of `start_img` — invalidated on device loss.
+    start_bmp: Option<Bitmap>,
+    /// Cached clock formats (rebuilt on DPI change).
+    fmt: Option<(TextFormat, TextFormat)>,
+    /// Where the decoded start image came from — re-decoded on DPI change.
+    start_path: Option<PathBuf>,
+    hover: Option<Region>,
+    pressed: Option<Region>,
+    occluded: bool,
+    /// The guarded hide session over Explorer's real taskbars — owned here so
+    /// the strip's own 500 ms track timer is the keeper: a respawned
+    /// Explorer's fresh taskbar is re-hidden within half a second wherever
+    /// it appears. Restored when the window closes.
+    hidden: Option<coredesk_platform::taskbar_hide::HiddenTaskbars>,
+    config_dir: PathBuf,
+    queue: CommandQueue,
+    dpi: u32,
+    device_lost: bool,
+}
+
+/// The app-facing handle — `Rc` state lives on the window's thread.
+pub struct BandHost {
+    class: WindowClass,
+    stack: Rc<RenderStack>,
+    core: Rc<RefCell<Core>>,
+}
+
+impl BandHost {
+    pub fn register_class() -> Result<WindowClass> {
+        WindowClass::register(BAND_CLASS, ClassOptions::default())
+    }
+
+    pub fn new(class: WindowClass, stack: Rc<RenderStack>, queue: CommandQueue) -> Self {
+        Self {
+            class,
+            stack,
+            core: Rc::new(RefCell::new(Core {
+                window: None,
+                _target: None,
+                root: None,
+                panel: None,
+                style: BandStyle::default(),
+                start_img: None,
+                start_bmp: None,
+                fmt: None,
+                start_path: None,
+                hover: None,
+                pressed: None,
+                occluded: false,
+                hidden: None,
+                config_dir: PathBuf::new(),
+                queue,
+                dpi: 96,
+                device_lost: false,
+            })),
+        }
+    }
+
+    pub fn hwnd(&self) -> Option<HWND> {
+        self.core.borrow().window.as_ref().map(|w| w.hwnd())
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.core.borrow().window.is_some()
+    }
+
+    /// Opens the band over the strip the hidden taskbar reserves, then hides
+    /// the real taskbar through the guarded layer. `image_path` is the style's
+    /// start-button PNG resolved to disk; decode failures degrade to the
+    /// fallback logo, never block the bar. The caller must arm the crash
+    /// watchdog *before* calling — a hidden taskbar without a guardian is the
+    /// one ordering the design forbids (docs/NATIVE_TASKBAR.md §3.1).
+    pub fn open(&self, style: BandStyle, image_path: Option<PathBuf>, config_dir: PathBuf) -> Result<()> {
+        self.close();
+        {
+            let mut c = self.core.borrow_mut();
+            c.config_dir = config_dir;
+            c.style = style;
+            c.start_path = image_path;
+            c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+            c.start_bmp = None;
+            c.fmt = None;
+            c.hover = None;
+            c.pressed = None;
+            c.occluded = false;
+        }
+
+        let Some(rect) = band_rect(self.core.borrow().dpi) else {
+            tracing::warn!("band: no taskbar strip found — not spawned");
+            return Ok(());
+        };
+
+        let core = self.core.clone();
+        let handler: MessageHandler = Box::new(
+            move |hwnd: HWND, message: u32, wparam: usize, lparam: isize| -> Option<isize> {
+                // Hit-testing never waits on the engine borrow.
+                if message == msg::WM_NCHITTEST {
+                    return Some(msg::HTCLIENT);
+                }
+                let mut c = match core.try_borrow_mut() {
+                    Ok(c) => c,
+                    Err(_) => return None,
+                };
+                match message {
+                    msg::WM_TIMER => {
+                        match wparam {
+                            TIMER_TICK => c.tick(),
+                            TIMER_TRACK => c.track(),
+                            _ => {}
+                        }
+                        Some(0)
+                    }
+                    msg::WM_MOUSEMOVE => {
+                        let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
+                        c.mouse_move(x, y);
+                        Some(0)
+                    }
+                    msg::WM_MOUSELEAVE => {
+                        c.hover = None;
+                        c.tick();
+                        Some(0)
+                    }
+                    msg::WM_LBUTTONDOWN => {
+                        let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
+                        let region = c.region_at(x, y);
+                        c.pressed = region;
+                        c.tick();
+                        Some(0)
+                    }
+                    msg::WM_LBUTTONUP => {
+                        let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
+                        let hit = c.region_at(x, y);
+                        let was = c.pressed.take();
+                        c.tick();
+                        if was.is_some() && was == hit {
+                            drop(c);
+                            activate(hit);
+                        }
+                        Some(0)
+                    }
+                    msg::WM_DPICHANGED => {
+                        c.dpi = window::dpi_of(hwnd);
+                        c.fmt = None;
+                        c.start_img = c
+                            .start_path
+                            .as_ref()
+                            .and_then(|p| decode_start_image(p, c.dpi));
+                        c.start_bmp = None;
+                        // SAFETY: lParam is the suggested rect.
+                        let r = unsafe { *(lparam as *const RECT) };
+                        let _ = window::set_window_bounds(
+                            hwnd,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                        );
+                        Some(0)
+                    }
+                    msg::WM_ERASEBKGND => Some(1),
+                    msg::WM_DESTROY => {
+                        c.window = None;
+                        c.queue.push(Command::WindowGone(hwnd));
+                        Some(0)
+                    }
+                    _ => None,
+                }
+            },
+        );
+
+        let window = WindowBuilder::new(&self.class)
+            .title("CoreDesk Engine Native Band")
+            .style(style::POPUP | style::CLIPCHILDREN)
+            .ex_style(style::EX_NOACTIVATE | style::EX_TOOLWINDOW | style::EX_NOREDIRECTIONBITMAP)
+            .bounds(rect.0, rect.1, rect.2, rect.3)
+            .create(handler)?;
+        let hwnd = window.hwnd();
+        let _ = coredesk_platform::dwm::set_transitions_disabled(hwnd, true);
+        let _ = coredesk_platform::dwm::set_excluded_from_peek(hwnd, true);
+
+        // Composition tree: target → container → Panel sprite (the effects
+        // overlay's exact shape — alpha comes from the visual).
+        let target = self.stack.create_target(hwnd)?;
+        let root = self.stack.compositor.create_container_visual();
+        let panel = Panel::new(&self.stack)?;
+        root.children().insert_at_top(&panel.visual);
+        target.set_root(&root);
+
+        {
+            let mut c = self.core.borrow_mut();
+            c.dpi = window::dpi_of(hwnd);
+            // The pre-window decode ran at the default 96 — redo it at the
+            // strip's real scale so the glyph is crisp on high-DPI bars.
+            c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+            c._target = Some(target);
+            c.root = Some(root);
+            c.panel = Some(panel);
+            c.window = Some(window);
+        }
+        if let Some(p) = self.core.borrow_mut().panel.as_mut() {
+            let _ = p.resize(rect.2, rect.3);
+        }
+        let c = self.core.borrow_mut();
+        let w = c.window.as_ref().unwrap();
+        w.show_no_activate();
+        let _ = desktop::set_topmost(hwnd, true);
+        w.set_timer(TIMER_TICK, TICK_MS);
+        w.set_timer(TIMER_TRACK, TRACK_MS);
+        drop(c);
+        self.core.borrow_mut().tick();
+        // The band is up and covering the strip — now the real taskbar's
+        // pixels go. A hide failure is not cosmetic (two bars at once), so
+        // the band closes back down and the error propagates.
+        let dir = self.core.borrow().config_dir.clone();
+        match coredesk_platform::taskbar_hide::HiddenTaskbars::hide(
+            &dir,
+            coredesk_platform::process::current_pid(),
+        ) {
+            Ok(session) => {
+                self.core.borrow_mut().hidden = Some(session);
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "band: taskbar hide failed — closing the band");
+                self.close();
+                return Err(windows_core::Error::new(
+                    windows_core::HRESULT(0x8000_4005u32 as i32),
+                    "taskbar hide failed",
+                ));
+            }
+        }
+        tracing::info!(?rect, "band: native taskbar surface opened");
+        Ok(())
+    }
+
+    /// Re-themes the live band (settings apply / theme swap) without a respawn.
+    pub fn apply(&self, style: BandStyle, image_path: Option<PathBuf>) {
+        let mut c = self.core.borrow_mut();
+        c.style = style;
+        c.start_path = image_path;
+        c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+        c.start_bmp = None;
+        c.fmt = None;
+        c.reposition();
+        c.tick();
+    }
+
+    /// The panel's GPU surface died with the render stack — rebuild it on the
+    /// fresh device (same recovery path as the widget).
+    pub fn recreate_surfaces(&self) {
+        let mut c = self.core.borrow_mut();
+        if let Some(p) = c.panel.as_mut()
+            && p.recreate(&self.stack).is_ok()
+        {
+            c.start_bmp = None;
+            c.device_lost = false;
+            c.tick();
+        }
+    }
+
+    pub fn device_lost(&self) -> bool {
+        self.core.borrow().device_lost
+    }
+
+    /// Destroys the strip — releases every GPU resource.
+    pub fn close(&self) {
+        let mut c = self.core.borrow_mut();
+        if let Some(w) = c.window.as_ref() {
+            w.kill_timer(TIMER_TICK);
+            w.kill_timer(TIMER_TRACK);
+        }
+        if let Some(root) = c.root.take()
+            && let Some(p) = c.panel.take()
+        {
+            root.children().remove(&p.visual);
+        }
+        c.start_bmp = None;
+        c._target = None;
+        c.occluded = false;
+        c.window = None; // drops last → DestroyWindow after detach
+        if let Some(h) = c.hidden.take() {
+            h.restore();
+        }
+    }
+}
+
+/// The strip rect: where the hidden taskbar sits — full width of its monitor,
+/// its own height. Falls back to the primary monitor's bottom edge with the
+/// stock height while Explorer is mid-restart.
+fn band_rect(dpi: u32) -> Option<(i32, i32, i32, i32)> {
+    if let Some(bar) = taskbar_area::primary_rect() {
+        // A vertical taskbar is out of scope for the v1 band — the hide
+        // layer never hid one either (it targets the same class).
+        if bar.bottom - bar.top > bar.right - bar.left {
+            return None;
+        }
+        return Some((bar.left, bar.top, bar.right - bar.left, bar.bottom - bar.top));
+    }
+    let mons = monitors::enumerate();
+    let primary = mons.iter().find(|m| m.primary).or(mons.first())?;
+    let scale = dpi.max(96) as f32 / 96.0;
+    let h = (FALLBACK_HEIGHT_DIP * scale).round() as i32;
+    Some((
+        primary.bounds.left,
+        primary.bounds.bottom - h,
+        primary.bounds.right - primary.bounds.left,
+        h,
+    ))
+}
+
+/// Decodes the themed start image scaled to the button's pixel box.
+fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_render::Image> {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let px = (28.0 * scale).ceil() as u32;
+    match coredesk_platform::wallpaper::decode_scaled(path, px, px) {
+        Ok(d) => Some(coredesk_render::Image {
+            width: d.width,
+            height: d.height,
+            bgra: d.bgra,
+        }),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "band: start image decode failed");
+            None
+        }
+    }
+}
+
+/// Injects the keystroke that opens the native flyout. The real taskbar is
+/// hidden but Explorer is very much alive — the flyouts come up styled by
+/// the injected XAML themes, exactly as probed on 2026-12-26.
+fn activate(region: Option<Region>) {
+    match region {
+        Some(Region::Start) => {
+            tracing::info!("band: start clicked — injecting LWin");
+            window::key_tap(VK_LWIN, &[]);
+        }
+        Some(Region::Clock) => {
+            tracing::info!("band: clock clicked — injecting Win+N");
+            window::key_tap(VK_N, &[VK_LWIN]);
+        }
+        _ => {}
+    }
+}
+
+
+
+
+impl Core {
+    fn scale(&self) -> f32 {
+        self.dpi.max(96) as f32 / 96.0
+    }
+
+    /// Layout in DIPs: start button width, clock strip width.
+    fn layout(&self) -> (f32, f32) {
+        (self.style.start_width, CLOCK_WIDTH_DIP)
+    }
+
+    /// Which region a client-space point (physical px, scaled to DIPs here)
+    /// falls into.
+    fn region_at(&self, x_px: f32, _y_px: f32) -> Option<Region> {
+        let scale = self.scale();
+        let (start_w, clock_w) = self.layout();
+        let x = x_px / scale;
+        let width_dip = self
+            .panel
+            .as_ref()
+            .map(|p| p.size_px().0 as f32 / scale)
+            .unwrap_or(0.0);
+        if x <= start_w {
+            Some(Region::Start)
+        } else if x >= width_dip - clock_w {
+            Some(Region::Clock)
+        } else {
+            Some(Region::Bar)
+        }
+    }
+
+    fn mouse_move(&mut self, x: f32, y: f32) {
+        let region = self.region_at(x, y).filter(|r| *r != Region::Bar);
+        if region != self.hover {
+            self.hover = region;
+            self.tick();
+        }
+        if let Some(w) = self.window.as_ref() {
+            window::track_mouse_leave(w.hwnd());
+        }
+    }
+
+    /// Cached (time, date) formats.
+    fn formats(&mut self) -> (TextFormat, TextFormat) {
+        if self.fmt.is_none() {
+            let time = TextFormat::with_weight("Segoe UI Variable Text", 12.0, FontWeight(600))
+                .or_else(|_| TextFormat::new("Segoe UI", 12.0))
+                .unwrap()
+                .with_alignment(TextAlignment::Trailing);
+            let date = TextFormat::new("Segoe UI Variable Text", 11.0)
+                .or_else(|_| TextFormat::new("Segoe UI", 11.0))
+                .unwrap()
+                .with_alignment(TextAlignment::Trailing);
+            self.fmt = Some((time, date));
+        }
+        self.fmt.clone().unwrap()
+    }
+
+    /// 1 Hz: repaint the strip — material, hairline, start button, clock.
+    fn tick(&mut self) {
+        if self.occluded {
+            return;
+        }
+        let (tfmt, dfmt) = self.formats();
+        let style = self.style.clone();
+        let hover = self.hover;
+        let pressed = self.pressed;
+        let dpi = self.dpi;
+        // The start bitmap must upload inside the draw (it needs the session);
+        // the decoded pixels ride the closure, the cache slot lives in self.
+        let img = self.start_img.clone();
+        let mut bmp_slot = self.start_bmp.take();
+        let Some(panel) = self.panel.as_ref() else {
+            return;
+        };
+        let ok = panel.draw(dpi, |s, w, h| {
+            s.clear(ColorF::new(0.0, 0.0, 0.0, 0.0));
+            paint_bar(s, w, h, &style);
+            // Start button: hover/press overlay, then the themed image or the
+            // fallback logo, centred in its box.
+            let (start_w, clock_w) = (style.start_width, CLOCK_WIDTH_DIP);
+            paint_button_chrome(s, 0.0, 0.0, start_w, h, &style, hover, pressed, Region::Start);
+            if let Some(img) = img.as_ref().filter(|i| !i.bgra.is_empty()) {
+                if bmp_slot.is_none() {
+                    bmp_slot = s.create_bitmap(&img.bgra, img.width, img.height).ok();
+                }
+                if let Some(bmp) = bmp_slot.as_ref() {
+                    let box_dp = 24.0f32;
+                    let ar = img.width as f32 / img.height.max(1) as f32;
+                    let (iw, ih) = if ar >= 1.0 {
+                        (box_dp, box_dp / ar)
+                    } else {
+                        (box_dp * ar, box_dp)
+                    };
+                    let x = (start_w - iw) / 2.0;
+                    let y = (h - ih) / 2.0;
+                    s.draw_bitmap(bmp, &Rect::from_xywh(x, y, iw, ih), 1.0);
+                }
+            } else {
+                paint_fallback_logo(s, start_w, h, &style);
+            }
+            // Clock: two right-aligned lines inside the clock strip.
+            paint_button_chrome(
+                s,
+                w - clock_w,
+                0.0,
+                clock_w,
+                h,
+                &style,
+                hover,
+                pressed,
+                Region::Clock,
+            );
+            paint_clock(s, w, h, clock_w, &style, &tfmt, &dfmt);
+            Ok(())
+        });
+        self.start_bmp = bmp_slot;
+        match ok {
+            Ok(true) => {}
+            Ok(false) => {
+                if !self.device_lost {
+                    self.device_lost = true;
+                    self.queue.push(Command::DeviceLost);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "band: draw failed"),
+        }
+    }
+
+    /// 500 ms: keep the strip glued to the taskbar's rect and hide it when a
+    /// fullscreen window owns the screen. Also the hide keeper — a respawned
+    /// Explorer's fresh taskbar is re-hidden here within half a second.
+    fn track(&mut self) {
+        if let Some(h) = self.hidden.as_mut() {
+            h.keeper_tick();
+        }
+        let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
+            return;
+        };
+        let Some(rect) = band_rect(self.dpi) else {
+            self.set_occluded(true);
+            return;
+        };
+        let bar = RECT {
+            left: rect.0,
+            top: rect.1,
+            right: rect.0 + rect.2,
+            bottom: rect.1 + rect.3,
+        };
+        if taskbar_area::covered(bar, hwnd) {
+            self.set_occluded(true);
+            return;
+        }
+        self.set_occluded(false);
+        let _ = desktop::set_topmost(hwnd, true);
+        let cur = window::window_rect(hwnd);
+        if cur.left != rect.0
+            || cur.top != rect.1
+            || cur.right - cur.left != rect.2
+            || cur.bottom - cur.top != rect.3
+        {
+            let _ = window::set_window_bounds(hwnd, rect.0, rect.1, rect.2, rect.3);
+            if let Some(p) = self.panel.as_mut() {
+                let _ = p.resize(rect.2, rect.3);
+            }
+            self.tick();
+        }
+    }
+
+    /// Hide/show the strip with the fullscreen rule — hidden costs nothing
+    /// (the compositor never commits a hidden window's surface).
+    fn set_occluded(&mut self, occluded: bool) {
+        if self.occluded == occluded {
+            return;
+        }
+        self.occluded = occluded;
+        if let Some(w) = self.window.as_ref() {
+            if occluded {
+                w.hide();
+            } else {
+                w.show_no_activate();
+                self.tick();
+            }
+        }
+    }
+
+    /// Snap back onto the strip (settings/theme apply paths).
+    fn reposition(&mut self) {
+        let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
+            return;
+        };
+        let Some(rect) = band_rect(self.dpi) else {
+            return;
+        };
+        let _ = window::set_window_bounds(hwnd, rect.0, rect.1, rect.2, rect.3);
+        if let Some(p) = self.panel.as_mut() {
+            let _ = p.resize(rect.2, rect.3);
+        }
+    }
+}
+
+/// The bar itself: material fill edge to edge, then the themed hairline
+/// across the top. The acrylic/blur of the real material comes from the
+/// window-level accent policy (applied by the caller); the fill painted here
+/// is the tint the blur composes under.
+fn paint_bar(s: &coredesk_render::DrawingSession<'_>, w: f32, h: f32, style: &BandStyle) {
+    match &style.bar {
+        Material::Acrylic { tint, opacity, .. } => {
+            let a = opacity.clamp(0.0, 1.0);
+            if let Ok(b) = s.create_solid_brush(ColorF::new(
+                tint[0] as f32 / 255.0,
+                tint[1] as f32 / 255.0,
+                tint[2] as f32 / 255.0,
+                a,
+            )) {
+                s.fill_rect(&Rect::from_xywh(0.0, 0.0, w, h), &b);
+            }
+        }
+        Material::Solid([r, g, b, a]) => {
+            if let Ok(brush) = s.create_solid_brush(ColorF::new(
+                *r as f32 / 255.0,
+                *g as f32 / 255.0,
+                *b as f32 / 255.0,
+                *a as f32 / 255.0,
+            )) {
+                s.fill_rect(&Rect::from_xywh(0.0, 0.0, w, h), &brush);
+            }
+        }
+        Material::Gradient(stops) if !stops.is_empty() => {
+            let gs: Vec<_> = stops
+                .iter()
+                .map(|(o, c)| {
+                    coredesk_render::GradientStop::new(
+                        *o,
+                        ColorF::new(
+                            c[0] as f32 / 255.0,
+                            c[1] as f32 / 255.0,
+                            c[2] as f32 / 255.0,
+                            c[3] as f32 / 255.0,
+                        ),
+                    )
+                })
+                .collect();
+            if let Ok(b) = s.create_linear_gradient(
+                Vector2::new(0.0, 0.0),
+                Vector2::new(0.0, h),
+                &gs,
+            ) {
+                s.fill_rect(&Rect::from_xywh(0.0, 0.0, w, h), &b);
+            }
+        }
+        _ => {}
+    }
+    // The themed hairline: the border brush's brightest stop rides the top
+    // edge — what the XAML border reads as on a bottom-docked bar.
+    if let Some(&(_, first)) = style.border.first() {
+        if let Ok(b) = s.create_solid_brush(ColorF::new(
+            first[0] as f32 / 255.0,
+            first[1] as f32 / 255.0,
+            first[2] as f32 / 255.0,
+            first[3] as f32 / 255.0,
+        )) {
+            s.fill_rect(&Rect::from_xywh(0.0, 0.0, w, 1.0), &b);
+        }
+    }
+}
+
+/// Hover/press chrome for one button box: the overlay tint in the style's
+/// corner radius, pressed stronger than hovered — the role conversion of
+/// `Background@InactivePointerOver`/`Pressed`.
+fn paint_button_chrome(
+    s: &coredesk_render::DrawingSession<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    style: &BandStyle,
+    hover: Option<Region>,
+    pressed: Option<Region>,
+    region: Region,
+) {
+    let strength = if pressed == Some(region) {
+        0.85
+    } else if hover == Some(region) {
+        0.55
+    } else {
+        return;
+    };
+    let inset = 4.0f32;
+    let rect = Rect::from_xywh(x + inset, y + inset, (w - inset * 2.0).max(1.0), (h - inset * 2.0).max(1.0));
+    if let Ok(b) = s.create_solid_brush(ColorF::new(
+        style.overlay[0] as f32 / 255.0,
+        style.overlay[1] as f32 / 255.0,
+        style.overlay[2] as f32 / 255.0,
+        strength * 0.5,
+    )) {
+        s.fill_rounded_rect(&RoundedRect::uniform(rect, style.radius), &b);
+    }
+}
+
+/// The fallback start glyph: the four-pane logo in the style's accent, drawn
+/// when the theme ships no image — simple geometry, scales cleanly.
+fn paint_fallback_logo(s: &coredesk_render::DrawingSession<'_>, start_w: f32, h: f32, style: &BandStyle) {
+    let size = 18.0f32;
+    let gap = 2.0f32;
+    let cell = (size - gap) / 2.0;
+    let x0 = (start_w - size) / 2.0;
+    let y0 = (h - size) / 2.0;
+    if let Ok(b) = s.create_solid_brush(ColorF::new(
+        style.accent[0] as f32 / 255.0,
+        style.accent[1] as f32 / 255.0,
+        style.accent[2] as f32 / 255.0,
+        0.95,
+    )) {
+        for (dx, dy) in [(0.0, 0.0), (cell + gap, 0.0), (0.0, cell + gap), (cell + gap, cell + gap)] {
+            s.fill_rect(&Rect::from_xywh(x0 + dx, y0 + dy, cell, cell), &b);
+        }
+    }
+}
+
+/// Two right-aligned lines: time over date, in the ink the bar's darkness
+/// calls for.
+fn paint_clock(
+    s: &coredesk_render::DrawingSession<'_>,
+    w: f32,
+    h: f32,
+    clock_w: f32,
+    style: &BandStyle,
+    tfmt: &TextFormat,
+    dfmt: &TextFormat,
+) {
+    let (time, date) = coredesk_platform::locale::short_time_and_date();
+    let ink = if style.ink_light {
+        ColorF::new(0.96, 0.97, 0.98, 1.0)
+    } else {
+        ColorF::new(0.08, 0.09, 0.11, 1.0)
+    };
+    let Ok(brush) = s.create_solid_brush(ink) else {
+        return;
+    };
+    let right = w - CLOCK_MARGIN_DIP;
+    let left = w - clock_w;
+    // Two stacked lines vertically centred as a block.
+    let time_h = TextLayout::new(&time, tfmt, clock_w, h)
+        .map(|l| l.metrics().height)
+        .unwrap_or(14.0);
+    let date_h = TextLayout::new(&date, dfmt, clock_w, h)
+        .map(|l| l.metrics().height)
+        .unwrap_or(13.0);
+    let block = time_h + date_h + 1.0;
+    let mut y = ((h - block) / 2.0).max(0.0);
+    s.draw_text(&time, tfmt, &Rect::new(left, y, right, y + time_h), &brush);
+    y += time_h + 1.0;
+    s.draw_text(&date, dfmt, &Rect::new(left, y, right, y + date_h), &brush);
+}
+

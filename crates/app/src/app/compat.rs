@@ -118,6 +118,7 @@ impl App {
                 coredesk_platform::taskbar_styler::reset();
                 let style = settings.taskbar_widget_style.clone();
                 self.apply_taskbar_widget_style(&style);
+                self.sync_native_band();
             }
             Zone::StartMenu => {
                 let _ = coredesk_platform::start_menu::apply_start_menu_theme("");
@@ -149,6 +150,7 @@ impl App {
                 let _ = coredesk_platform::taskbar_styler::apply(&settings.taskbar_style);
                 let style = settings.taskbar_widget_style.clone();
                 self.apply_taskbar_widget_style(&style);
+                self.sync_native_band();
             }
             Zone::StartMenu => {
                 let _ = coredesk_platform::start_menu::apply_start_menu_theme(

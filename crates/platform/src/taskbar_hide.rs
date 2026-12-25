@@ -291,6 +291,14 @@ pub fn plan_hide(host_pid: u32) -> (HideState, Vec<(usize, WindowFacts)>) {
     let mut windows = Vec::new();
     let mut skipped = Vec::new();
     for (hwnd, facts) in collect_taskbars() {
+        // v1: the band replaces the primary bottom bar only — a secondary
+        // monitor's taskbar stays visible and stock rather than disappearing
+        // with nothing in its place (docs/NATIVE_TASKBAR.md: vertical and
+        // multi-monitor layouts are explicitly out of the first scope).
+        if facts.class == "Shell_SecondaryTrayWnd" {
+            skipped.push((hwnd, facts));
+            continue;
+        }
         if facts.is_windows_explorer && facts.visible {
             windows.push(HideRecord {
                 hwnd,

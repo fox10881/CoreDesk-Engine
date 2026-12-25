@@ -109,6 +109,9 @@ impl App {
         if let Some(t) = self.taskbar_widget.as_ref() {
             t.recreate_surfaces();
         }
+        if let Some(b) = self.band.as_ref() {
+            b.recreate_surfaces();
+        }
         self.redraw_notices();
         Ok(())
     }

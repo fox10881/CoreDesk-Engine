@@ -662,6 +662,7 @@ mod tests {
         ("at", "script"),               // settings page script: fixed names
         ("behavior", "?behavior"),      // ShowDesktopBehavior enum
         ("class", "%class"),            // window class (under the cursor / above the desktop)
+        ("class", "%facts.class"),      // window class of a recorded/foreign taskbar — constant system strings
         ("class", "%cls"),              // class of the window that ended a peek
         ("command", "name"),            // `Command` variant name
         ("effect", "?effect"),          // DropEffect enum

@@ -996,12 +996,89 @@ impl App {
         self.apply_clock_style(&style);
     }
 
+    /// Distils the active taskbar style into the band palette plus the
+    /// themed start-button image resolved to disk (missing pieces degrade
+    /// per-role — see [`coredesk_core::band_style::distill`]).
+    pub(super) fn band_style_for(id: &str) -> (coredesk_core::band_style::BandStyle, Option<std::path::PathBuf>) {
+        let mut style = coredesk_core::band_style::BandStyle::default();
+        if id.is_empty() {
+            return (style, None);
+        }
+        let Some(theme) = coredesk_core::taskbar_themes::theme(id) else {
+            return (style, None);
+        };
+        style = coredesk_core::band_style::distill(&theme);
+        let image = style.start_image.as_ref().and_then(|name| {
+            let json = coredesk_core::styles_fs::resolve_file(coredesk_core::styles_fs::TASKBAR_DIR, id)?;
+            let path = json.parent()?.join(name);
+            path.exists().then_some(path)
+        });
+        (style, image)
+    }
+
+    /// The native band's whole lifecycle in one place (design:
+    /// `docs/NATIVE_TASKBAR.md` M1). Enabled + the taskbar zone is ours:
+    /// the band window opens *first* (it covers the real bar — no flash of
+    /// nothing), then Explorer's taskbars are hidden through the guarded
+    /// layer, with the crash watchdog armed before the first hide. Disabled
+    /// or withdrawn: close the band, then give the real taskbar its pixels
+    /// back. Called at startup, from `apply_settings`' diff, and on zone
+    /// transitions.
+    pub(super) fn sync_native_band(&mut self) {
+        let enabled = self.state.config.settings.native_taskbar;
+        let withdrawn = self.zone_withdrawn(coredesk_core::zones::Zone::Taskbar);
+        let active = enabled && !withdrawn;
+        if !active {
+            // close() gives the real taskbar its pixels back — the band owns
+            // the hide session (its 500 ms track timer is the keeper).
+            if let Some(b) = &self.band {
+                b.close();
+            }
+            // The resource widget may come back now that a visible taskbar exists again.
+            let style = self.state.config.settings.taskbar_widget_style.clone();
+            self.apply_taskbar_widget_style(&style);
+            return;
+        }
+        // The band owns the strip now: the resource widget has no visible
+        // bar to sit on and would draw into ours.
+        if let Some(w) = &self.taskbar_widget {
+            w.close();
+        }
+        self.perf = None;
+        // The crash guardian must be armed before the band's first hide —
+        // record-before-hide plus the watchdog are what make a hidden
+        // taskbar unstrandeable (docs/NATIVE_TASKBAR.md §3.1).
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.ensure_watchdog();
+        }
+        // Open covers the real taskbar before hiding it, so the swap never
+        // shows an empty strip; a hide failure closes the band inside open().
+        let id = self.state.config.settings.taskbar_style.clone();
+        let (style, image) = Self::band_style_for(&id);
+        let dir = self
+            .state
+            .config_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let Some(b) = &self.band else { return };
+        if b.is_open() {
+            b.apply(style, image);
+        } else if let Err(e) = b.open(style, image, dir) {
+            tracing::error!(error = %e, "native band failed — taskbar left visible");
+        }
+    }
+
     /// Taskbar resource widget: `""`/`"none"` closes the overlay and drops
     /// the PDH sampler (zero resources); any other style id arms the native
     /// strip on the taskbar's left band. Called from `apply_settings`' diff
     /// and once at startup.
     pub(super) fn apply_taskbar_widget_style(&mut self, style: &str) {
-        if self.zone_withdrawn(coredesk_core::zones::Zone::Taskbar) {
+        if self.zone_withdrawn(coredesk_core::zones::Zone::Taskbar)
+            || self.state.config.settings.native_taskbar
+        {
+            // No visible taskbar to sit on: withdrawn to rustyfiles, or the
+            // native band owns the strip.
             if let Some(h) = &self.taskbar_widget {
                 h.close();
             }
@@ -2796,6 +2873,8 @@ impl App {
             || new.secondary_offset_y != old.secondary_offset_y
             || new.secondary_offset_target != old.secondary_offset_target;
         let layout_matching_changed = new.per_resolution_layouts != old.per_resolution_layouts;
+        let band_edge =
+            new.native_taskbar != old.native_taskbar || new.taskbar_style != old.taskbar_style;
         let res_cap_changed = new.wallpaper_res_cap != old.wallpaper_res_cap;
         let eco_changed = new.eco_mode != old.eco_mode;
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
@@ -2806,6 +2885,11 @@ impl App {
         for (zone, before) in zone_states_before {
             let edge = coredesk_core::zones::transition(&before, &self.zone_state(zone));
             self.apply_zone_edge(zone, edge);
+        }
+        // The native band: the flag itself, or a taskbar-style swap while it
+        // runs (the band re-distils its palette from the new style live).
+        if band_edge {
+            self.sync_native_band();
         }
         self.refresh_language();
         self.state.mark_dirty();

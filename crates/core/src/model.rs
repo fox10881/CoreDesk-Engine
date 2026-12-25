@@ -138,6 +138,12 @@ pub struct Settings {
     /// full-screen video often flip those modes only temporarily.
     #[serde(default = "default_true")]
     pub per_resolution_layouts: bool,
+    /// Experimental: replace the Windows taskbar with CoreDesk's own rendered band —
+    /// Explorer keeps running (tray services, pinning, shell state) but its taskbar
+    /// windows stay hidden while the band draws the themed surface itself.
+    /// Docs: `docs/NATIVE_TASKBAR.md`.
+    #[serde(default)]
+    pub native_taskbar: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -1014,6 +1020,7 @@ impl Default for Settings {
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
             per_resolution_layouts: true,
+            native_taskbar: false,
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
             zorder: ZOrderSetting::InsertAboveHost,

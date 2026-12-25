@@ -326,6 +326,10 @@ pub struct App {
     /// 1 Hz PDH sampler feeding the taskbar widget — `None` while the widget
     /// is disarmed, so an unused feature costs literally nothing.
     perf: Option<coredesk_platform::perf_probe::PerfProbe>,
+    /// The native band (experimental taskbar replacement — `docs/NATIVE_TASKBAR.md`):
+    /// the host object is cheap and always `Some`; its window exists only while
+    /// `settings.native_taskbar` is on and the taskbar zone is ours.
+    band: Option<crate::band::BandHost>,
     /// Probe ticks where a widget's WebView companion window was lost while
     /// the host showed; sustained loss means `revive_surface` can't re-pin
     /// it and the widget gets a soft restart (see `check_widget_surfaces`).
@@ -555,6 +559,12 @@ impl App {
         }
         if let Some(p) = &state.unreadable_moved_to {
             tracing::warn!(to = %p.display(), "config.json unreadable; kept aside");
+        }
+        // A dead previous run may have left Explorer's taskbar hidden (native
+        // band): the state file's dead host owes a restore before anything
+        // here decides to hide again. Cheap no-op when nothing was hidden.
+        if let Some(dir) = state.config_path().parent() {
+            coredesk_platform::taskbar_hide::adopt_orphans(dir);
         }
 
         let theme_mode = pick_theme_mode(state.config.settings.theme, &args);
@@ -1406,6 +1416,7 @@ impl App {
         let peek_class = PeekOverlay::register_class()?;
         let effects_class = crate::effects_host::EffectsHost::register_class()?;
         let taskbar_widget_class = crate::taskbar_widget::TaskbarWidgetHost::register_class()?;
+        let band_class = crate::band::BandHost::register_class()?;
 
         // CLI named pipe: requests land in `ipc_pending`, the control window is poked.
         let ipc_pending: PendingQueue = Arc::new(Mutex::new(VecDeque::new()));
@@ -1478,6 +1489,11 @@ impl App {
             visualizer_host: None,
             taskbar_widget: Some(crate::taskbar_widget::TaskbarWidgetHost::new(
                 taskbar_widget_class,
+                stack.clone(),
+                queue.clone(),
+            )),
+            band: Some(crate::band::BandHost::new(
+                band_class,
                 stack.clone(),
                 queue.clone(),
             )),
@@ -1591,6 +1607,8 @@ impl App {
         // PDH query or the overlay window.
         let tbw = app.state.config.settings.taskbar_widget_style.clone();
         app.apply_taskbar_widget_style(&tbw);
+        // The experimental native band — a no-op unless `nativeTaskbar` is on.
+        app.sync_native_band();
         // Watch both wallpaper settings and virtual-desktop state; either signal starts a
         // bounded burst of fast reads, because the image may arrive after the notification.
         {
@@ -2643,6 +2661,12 @@ impl App {
         self.wmf_player = None;
         if let Some(e) = self.effects.take() {
             e.close();
+        }
+        // The native band goes first: close() gives Explorer's taskbar its
+        // pixels back *before* the styler reset below — the user never sees
+        // an unstyled or missing bar in between.
+        if let Some(b) = &self.band {
+            b.close();
         }
         // Restore the taskbar + Start Menu before the TAP's death-watch
         // would have to. The taskbar styler's reset must reach the resident
