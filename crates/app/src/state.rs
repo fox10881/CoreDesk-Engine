@@ -5,6 +5,7 @@ use coredesk_core::rules::{Cond, Decision, RuleSet, Target, Template, Unmatched}
 use coredesk_core::{
     AssignedBy, Config, ConfigStore, Fence, FenceId, FenceKind, IconKey, Item, ItemId, ItemKey,
     ItemRef, ItemSourceSpec, Layout, LoadOutcome, MonitorIdentity, Origin, SortMode,
+    is_pseudo_display_id,
 };
 use coredesk_platform::RECT;
 use coredesk_platform::shell::{self, DesktopEntry, EntryOrigin};
@@ -597,12 +598,15 @@ impl AppState {
             self.config.carry_fences(source, target)
         };
         // A spot on a monitor that is not connected is no spot (older versions cloned a whole
-        // layout onto a new monitor set).
+        // layout onto a new monitor set). A lone `WinDisc` is the exception: it borrows the
+        // real monitor identity saved in the layout instead of making every spot look lost.
+        let pseudo_real = self.real_monitor_for_pseudo(target);
         for f in &self.config.layouts[target].fences {
             let connected = self
                 .work_areas
                 .iter()
-                .any(|w| w.device_path == f.geometry.monitor);
+                .any(|w| w.device_path == f.geometry.monitor)
+                || pseudo_real.as_deref() == Some(f.geometry.monitor.as_str());
             if !connected && f.tab_host.is_none() && !unplaced.contains(&f.id) {
                 unplaced.push(f.id);
             }
@@ -700,11 +704,39 @@ impl AppState {
         items
     }
 
+    /// The real monitor id a lone `WinDisc` placeholder is borrowing in layout `index`.
+    /// `None` for real output, multi-monitor sets and layouts that themselves only know the
+    /// pseudo-monitor (a headless first run still has nowhere better to point).
+    fn real_monitor_for_pseudo(&self, index: usize) -> Option<String> {
+        if self.work_areas.len() != 1 {
+            return None;
+        }
+        let now = &self.work_areas[0];
+        if !is_pseudo_display_id(&now.device_path) && !is_pseudo_display_id(&now.gdi_name) {
+            return None;
+        }
+        let fingerprint = &self.config.layouts.get(index)?.fingerprint;
+        if fingerprint.len() != 1 {
+            return None;
+        }
+        let one = &fingerprint[0];
+        (!is_pseudo_display_id(&one.device_path)).then(|| one.device_path.clone())
+    }
+
     /// The matched layout takes the connected monitors as they are: one found under another id
     /// (another port, or a file that saved GDI names) takes the new id there and in its fences'
     /// geometry. Resolution and scale follow too while layouts are mode-specific; a shared
     /// layout keeps its original mode stamp instead of rewriting it on every temporary flip.
     fn update_monitors(&mut self, found: &coredesk_core::LayoutMatch) {
+        // Never stamp a real monitor's layout (or its fence geometry) with the transient
+        // `WinDisc` placeholder. It borrows the layout while Windows has no real output, then
+        // disappears again; the saved identity must survive that round trip unchanged.
+        if found.pairs.iter().any(|&j| {
+            is_pseudo_display_id(&self.work_areas[j].device_path)
+                || is_pseudo_display_id(&self.work_areas[j].gdi_name)
+        }) {
+            return;
+        }
         let track_mode = self.config.settings.per_resolution_layouts;
         let layout = &mut self.config.layouts[found.index];
         for (saved, &j) in layout.fingerprint.iter_mut().zip(&found.pairs) {
@@ -2121,6 +2153,13 @@ impl AppState {
         };
         let px = geometry::window_base(window, skew.0, skew.1, work.scale());
         let mut geo = geometry::normalize(px, &work);
+        // A drag while Windows shows the transient disconnected placeholder still belongs to
+        // the real monitor whose layout it borrowed; never bake `WinDisc` into the spot.
+        if (is_pseudo_display_id(&work.device_path) || is_pseudo_display_id(&work.gdi_name))
+            && let Some(real) = self.real_monitor_for_pseudo(self.layout)
+        {
+            geo.monitor = real;
+        }
         // Offsets persist normalised (the higher edge at 0), matching window space.
         let m = skew.0.min(skew.1);
         geo.skew_left = ((skew.0 - m) > 0.0).then_some(skew.0 - m);
@@ -3076,6 +3115,27 @@ mod tests {
         assert_eq!((state.layout, state.config.layouts.len()), (0, 1));
         let g = &state.fence(first).unwrap().geometry;
         assert_eq!((g.x, g.y), (20.0, 20.0));
+    }
+
+    /// The transient disconnected pseudo-monitor borrows the real monitor's layout without
+    /// stamping that throwaway id into the fingerprint or the fences' saved geometry.
+    #[test]
+    fn windisc_does_not_take_over_the_layout_identity() {
+        let id = "SAM78C3#5&37D0F5D&0&UID4352";
+        let mut state = state_on(vec![monitor(id, 0, 3840, 2064, 288)]);
+        let first = state.fences()[0].id;
+        let before_fp = state.config.layouts[0].fingerprint[0].clone();
+        let before_monitor = state.fence(first).unwrap().geometry.monitor.clone();
+
+        state.work_areas = vec![monitor("WinDisc", 0, 3840, 2064, 288)];
+        state.ensure_layout();
+        assert_eq!(state.layout, 0);
+        assert_eq!(state.config.layouts[0].fingerprint[0], before_fp);
+        assert_eq!(state.fence(first).unwrap().geometry.monitor, before_monitor);
+        assert!(state.unplaced.is_empty());
+
+        state.set_fence_bounds(first, rect(20, 20, 300, 200), false, 200, (0.0, 0.0));
+        assert_eq!(state.fence(first).unwrap().geometry.monitor, before_monitor);
     }
 
     #[test]

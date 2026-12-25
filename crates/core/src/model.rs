@@ -1326,6 +1326,13 @@ pub struct MonitorIdentity {
     pub screen_px: [i32; 2],
 }
 
+/// Windows' transient disconnected pseudo-monitor (`WinDisc`). It appears while display
+/// streaming, device re-enumeration or a headless session leaves no real output; it is not a
+/// monitor arrangement worth learning as a permanent home for fences.
+pub fn is_pseudo_display_id(id: &str) -> bool {
+    id.eq_ignore_ascii_case("WinDisc")
+}
+
 impl MonitorIdentity {
     pub fn of(work: &WorkArea) -> Self {
         Self {
@@ -2406,14 +2413,15 @@ pub fn layout_for(layouts: &[Layout], monitors: &[WorkArea]) -> Option<LayoutMat
 /// connected monitor left are that model (another port or a dock gives a monitor a new
 /// instance); else, when either side has no EDID model (files from 0.1.3 and earlier saved
 /// only GDI names), by GDI name. With `match_mode` each must also run at the resolution and
-/// scale it was saved at. The layout with the most monitors found by id wins, then the one
-/// that knows the resolutions over one saved without them; a tie goes to the one shown last.
+/// scale it was saved at. The layout with the most monitors found by id wins, then one
+/// anchored to a real display over the transient `WinDisc` pseudo-monitor, then the one that
+/// knows the resolutions over one saved without them; a tie goes to the one shown last.
 pub fn layout_for_matching_mode(
     layouts: &[Layout],
     monitors: &[WorkArea],
     match_mode: bool,
 ) -> Option<LayoutMatch> {
-    let mut best: Option<((usize, usize, u64), LayoutMatch)> = None;
+    let mut best: Option<((usize, usize, usize, u64), LayoutMatch)> = None;
     for (index, l) in layouts.iter().enumerate() {
         let Some((pairs, by_id)) = pair_monitors(&l.fingerprint, monitors) else {
             continue;
@@ -2424,6 +2432,11 @@ pub fn layout_for_matching_mode(
         }
         let score = (
             by_id,
+            usize::from(
+                l.fingerprint
+                    .iter()
+                    .any(|m| !is_pseudo_display_id(&m.device_path)),
+            ),
             if match_mode {
                 l.fingerprint.iter().filter(|m| m.knows_mode()).count()
             } else {
@@ -2464,7 +2477,18 @@ fn pair_monitors(saved: &[MonitorIdentity], now: &[WorkArea]) -> Option<(Vec<usi
             (pairs[i], taken[j]) = (Some(j), true);
         }
     }
-    let by_id = pairs.iter().flatten().count();
+    // `WinDisc` is a placeholder Windows substitutes while no real output is attached. An
+    // exact `WinDisc` ↔ `WinDisc` pair is still a pair, but it must not outrank a real
+    // monitor's layout merely because the transient name happened to be saved once.
+    let by_id = pairs
+        .iter()
+        .enumerate()
+        .filter(|(i, j)| {
+            let Some(j) = **j else { return false };
+            !is_pseudo_display_id(&now[j].device_path)
+                && saved[*i].device_path == now[j].device_path
+        })
+        .count();
     for i in 0..saved.len() {
         let Some(model) = monitor_model(&saved[i].device_path).filter(|_| pairs[i].is_none())
         else {
@@ -2493,6 +2517,17 @@ fn pair_monitors(saved: &[MonitorIdentity], now: &[WorkArea]) -> Option<(Vec<usi
         }) {
             (pairs[i], taken[j]) = (Some(j), true);
         }
+    }
+    // A lone `WinDisc` stands in for the single real output that disappeared (or has not
+    // finished enumerating). Let it borrow that output's layout instead of splintering the
+    // fences into a throwaway arrangement. Real multi-monitor sets still pair strictly.
+    if saved.len() == 1
+        && now.len() == 1
+        && pairs[0].is_none()
+        && (is_pseudo_display_id(&saved[0].device_path)
+            || is_pseudo_display_id(&now[0].device_path))
+    {
+        (pairs[0], taken[0]) = (Some(0), true);
     }
     let pairs: Option<Vec<usize>> = pairs.into_iter().collect();
     pairs.map(|p| (p, by_id))
@@ -3759,6 +3794,35 @@ mod tests {
                 .unwrap()
                 .index,
             0
+        );
+    }
+
+    #[test]
+    fn windisc_borrows_the_real_monitors_layout() {
+        let real_now = monitor("SAM78C3#5&REAL&0&UID1", D1);
+        let pseudo_now = WorkArea {
+            device_path: "WinDisc".into(),
+            gdi_name: "WinDisc".into(),
+            ..real_now.clone()
+        };
+        let mut real = Layout {
+            fingerprint: vec![MonitorIdentity::of(&real_now)],
+            ..saved(&[])
+        };
+        real.shown = 1;
+        let mut pseudo = Layout {
+            fingerprint: vec![MonitorIdentity::of(&pseudo_now)],
+            ..saved(&[])
+        };
+        // Even a transient pseudo layout that somehow became "shown last" must not win over
+        // the real monitor's home layout.
+        pseudo.shown = 99;
+        let layouts = [real, pseudo];
+        let m = layout_for(&layouts, &[pseudo_now]).unwrap();
+        assert_eq!(m.index, 0);
+        assert_eq!(
+            m.renamed,
+            vec![("SAM78C3#5&REAL&0&UID1".to_string(), "WinDisc".to_string())]
         );
     }
 
