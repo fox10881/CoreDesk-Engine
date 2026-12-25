@@ -503,6 +503,24 @@ pub fn key_down_async(vk: u32) -> bool {
     // SAFETY: plain FFI call.
     unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
+/// Injects a key tap — press and release of `key` with `mods` held — through
+/// `keybd_event`. The lone `LWin` tap toggles Start; `Win`+key chords open the
+/// system flyouts, which is how the native band drives the shell's own UI.
+pub fn key_tap(key: u8, mods: &[u8]) {
+    use crate::bindings::{KEYEVENTF_KEYUP, keybd_event};
+    // SAFETY: plain FFI calls; keybd_event injection carries no pointers.
+    unsafe {
+        for m in mods {
+            keybd_event(*m, 0, 0, 0);
+        }
+        keybd_event(key, 0, 0, 0);
+        keybd_event(key, 0, KEYEVENTF_KEYUP as u32, 0);
+        for m in mods.iter().rev() {
+            keybd_event(*m, 0, KEYEVENTF_KEYUP as u32, 0);
+        }
+    }
+}
+
 
 /// Is the primary mouse button physically down ([`key_down_async`] sees physical buttons)?
 pub fn primary_button_down_async() -> bool {
