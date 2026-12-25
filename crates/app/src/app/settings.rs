@@ -1047,10 +1047,16 @@ impl App {
         self.perf = None;
         // The crash guardian must be armed before the band's first hide —
         // record-before-hide plus the watchdog are what make a hidden
-        // taskbar unstrandeable (docs/NATIVE_TASKBAR.md §3.1).
-        if let Some(a) = self.anchor.borrow_mut().as_mut() {
-            a.ensure_watchdog();
-        }
+        // taskbar unstrandeable (docs/NATIVE_TASKBAR.md §3.1). Spawned
+        // directly, never through the desktop anchor: it may not exist yet
+        // at this point in startup, and the invariant admits no gap.
+        let dir0 = self
+            .state
+            .config_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::anchor::spawn_watchdog_process(&crate::anchor::icon_marker_path(&dir0));
         // Open covers the real taskbar before hiding it, so the swap never
         // shows an empty strip; a hide failure closes the band inside open().
         let id = self.state.config.settings.taskbar_style.clone();

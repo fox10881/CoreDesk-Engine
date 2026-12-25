@@ -249,6 +249,12 @@ impl BandHost {
         let hwnd = window.hwnd();
         let _ = coredesk_platform::dwm::set_transitions_disabled(hwnd, true);
         let _ = coredesk_platform::dwm::set_excluded_from_peek(hwnd, true);
+        // The material's blur: the DWM accent policy samples what is behind
+        // the strip (wallpaper, since the real bar is hidden) and blurs it
+        // under our alpha-blended surface — the tint itself is painted by
+        // the panel, so the accent runs tintless. If the policy is a no-op
+        // on some build the fill alone still reads as dark glass.
+        coredesk_platform::dwm::sync_app_glass(hwnd, "acrylic", None);
 
         // Composition tree: target → container → Panel sprite (the effects
         // overlay's exact shape — alpha comes from the visual).

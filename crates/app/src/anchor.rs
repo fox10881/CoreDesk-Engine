@@ -21,6 +21,46 @@ const TIMER_QUICKHIDE: usize = 13;
 const QUICKHIDE_DELAY_MS: u32 = 300;
 pub const TIMER_TEST: usize = 20;
 
+/// Spawns `coredesk-watchdog.exe` watching this process with the given
+/// icon-marker path — the watchdog derives the band's `shell-state.json` as a
+/// sibling, so one guardian covers both crash-restoration duties. Shared by
+/// the icon flow and the native band, which must never depend on the desktop
+/// anchor existing before it can arm its guardian. Returns the watchdog pid.
+pub(crate) fn spawn_watchdog_process(marker: &std::path::Path) -> Option<u32> {
+    let Ok(exe) = std::env::current_exe() else {
+        return None;
+    };
+    let dir = exe.parent()?;
+    let wd = dir.join("coredesk-watchdog.exe");
+    if !wd.exists() {
+        tracing::warn!(path = %wd.display(), "watchdog executable missing; no crash protection");
+        return None;
+    }
+    let pid = coredesk_platform::process::current_pid().to_string();
+    let marker = marker.to_string_lossy().to_string();
+    match coredesk_platform::process::spawn_detached(&wd.to_string_lossy(), &[&pid, &marker]) {
+        Ok(wpid) => {
+            tracing::info!(watchdog_pid = wpid, "watchdog started");
+            Some(wpid)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "watchdog spawn failed");
+            None
+        }
+    }
+}
+
+/// The icon-marker filename for this instance — the watchdog finds the
+/// band's state file as its sibling, so the band arms the guardian with the
+/// same path even when no icons were ever hidden.
+pub(crate) fn icon_marker_path(config_dir: &std::path::Path) -> std::path::PathBuf {
+    let name = match coredesk_core::brand::var("COREDESK_INSTANCE") {
+        Ok(n) if !n.trim().is_empty() => format!("icons-hidden.{}.marker", n.trim()),
+        _ => "icons-hidden.marker".to_string(),
+    };
+    config_dir.join(name)
+}
+
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
 /// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up.
@@ -1172,23 +1212,8 @@ impl DesktopAnchor {
         if !self.icons.watchdogs.is_empty() {
             return;
         }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(dir) = exe.parent() else { return };
-        let wd = dir.join("coredesk-watchdog.exe");
-        if !wd.exists() {
-            tracing::warn!(path = %wd.display(), "watchdog executable missing; no crash protection");
-            return;
-        }
-        let pid = coredesk_platform::process::current_pid().to_string();
-        let marker = self.icons.marker.to_string_lossy().to_string();
-        match coredesk_platform::process::spawn_detached(&wd.to_string_lossy(), &[&pid, &marker]) {
-            Ok(wpid) => {
-                tracing::info!(watchdog_pid = wpid, "watchdog started");
-                self.icons.watchdogs.push(wpid);
-            }
-            Err(e) => tracing::warn!(error = %e, "watchdog spawn failed"),
+        if let Some(wpid) = spawn_watchdog_process(&self.icons.marker) {
+            self.icons.watchdogs.push(wpid);
         }
     }
 
