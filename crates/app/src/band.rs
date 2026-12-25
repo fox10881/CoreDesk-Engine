@@ -128,10 +128,6 @@ impl BandHost {
         }
     }
 
-    pub fn hwnd(&self) -> Option<HWND> {
-        self.core.borrow().window.as_ref().map(|w| w.hwnd())
-    }
-
     pub fn is_open(&self) -> bool {
         self.core.borrow().window.is_some()
     }
@@ -333,10 +329,6 @@ impl BandHost {
             c.device_lost = false;
             c.tick();
         }
-    }
-
-    pub fn device_lost(&self) -> bool {
-        self.core.borrow().device_lost
     }
 
     /// Destroys the strip — releases every GPU resource.
