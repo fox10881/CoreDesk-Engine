@@ -1199,13 +1199,6 @@ impl DesktopAnchor {
         self.icons.pending_attempts = 0;
     }
 
-    /// Arms the crash watchdog outside the icon flow too — the native band's
-    /// hidden taskbar needs the same dead-process restoration (the watchdog
-    /// covers both; one process serves every guarded hide).
-    pub fn ensure_watchdog(&mut self) {
-        self.spawn_watchdog();
-    }
-
     /// Starts `coredesk-watchdog.exe` (next to our exe) so a crash still restores the icons.
     fn spawn_watchdog(&mut self) {
         // One per run: it checks the marker when we exit, whatever happened before.

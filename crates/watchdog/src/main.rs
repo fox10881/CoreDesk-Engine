@@ -11,6 +11,20 @@
 use coredesk_platform::{desktop, process, shell_icons, taskbar_hide, window};
 use std::path::PathBuf;
 
+/// One line in `watchdog.log` next to the marker: the guardian is otherwise invisible, and a
+/// silent bail-out is indistinguishable from never having run. Best effort — never fatal.
+fn logline(config_dir: &std::path::Path, line: &str) {
+    use std::io::Write;
+    let path = config_dir.join("watchdog.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{}] [pid {}] {}", now, std::process::id(), line);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(pid) = args.first().and_then(|a| a.parse::<u32>().ok()) else {
@@ -19,9 +33,16 @@ fn main() {
     let Some(marker) = args.get(1).map(PathBuf::from) else {
         return;
     };
+    let logdir = marker.parent().map(|p| p.to_path_buf());
+    if let Some(d) = &logdir {
+        logline(d, &format!("spawned, watching parent pid {pid}"));
+    }
 
     // Block until the parent exits (or fails to open → it is already gone).
     process::wait_for_process_exit(pid);
+    if let Some(d) = &logdir {
+        logline(d, &format!("parent pid {pid} exited — entering restore logic"));
+    }
 
     // The taskbar restore never waits on the icon logic below: a hidden taskbar is the more
     // visible damage, and its record validation is independent of Explorer's desktop state.
@@ -63,17 +84,31 @@ fn main() {
 /// (its live host pid fails the dead-host test, and a different host pid is not ours to undo).
 fn restore_hidden_taskbars(config_dir: &std::path::Path, parent_pid: u32) {
     match taskbar_hide::read_state(config_dir) {
-        Ok(None) => {}
+        Ok(None) => {
+            logline(config_dir, "taskbar restore: no state file — nothing owed");
+        }
         Ok(Some(state)) => {
-            if state.host_pid == parent_pid
-                && state.pending_restore
-                && taskbar_hide::host_is_dead(&state)
-            {
-                taskbar_hide::restore_records(&state.windows);
+            let dead = taskbar_hide::host_is_dead(&state);
+            logline(
+                config_dir,
+                &format!(
+                    "taskbar state: host_pid={} (mine {parent_pid}, match={}) pending_restore={} host_dead={dead} windows={}",
+                    state.host_pid,
+                    state.host_pid == parent_pid,
+                    state.pending_restore,
+                    state.windows.len()
+                ),
+            );
+            if state.host_pid == parent_pid && state.pending_restore && dead {
+                let restored = taskbar_hide::restore_records(&state.windows);
+                logline(config_dir, &format!("restore_records → {restored} window(s) shown"));
                 taskbar_hide::clear_state(config_dir);
+            } else {
+                logline(config_dir, "taskbar restore: validation rejected — leaving state");
             }
         }
-        Err(_) => {
+        Err(e) => {
+            logline(config_dir, &format!("taskbar state unreadable: {e}"));
             // A corrupt record means we cannot know what is hidden — fail toward visible.
             // But never sweep while a new instance is running: it owns the hide now, and its
             // state is simply unreadable to this build.
