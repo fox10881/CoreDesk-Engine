@@ -1349,8 +1349,13 @@ impl MonitorIdentity {
     }
 
     /// `now` runs at the resolution and scale this was saved at (or it was saved without).
+    /// The transient `WinDisc` pseudo-monitor takes whatever mode Windows gives it while no
+    /// real output exists — that mode is never a reason to reject the real monitor's layout.
     fn same_mode(&self, now: &WorkArea) -> bool {
-        !self.knows_mode() || (self.screen_px == now.screen_px() && self.dpi == now.dpi)
+        is_pseudo_display_id(&self.device_path)
+            || is_pseudo_display_id(&now.device_path)
+            || !self.knows_mode()
+            || (self.screen_px == now.screen_px() && self.dpi == now.dpi)
     }
 
     fn gdi_name(&self) -> &str {
@@ -3800,9 +3805,16 @@ mod tests {
     #[test]
     fn windisc_borrows_the_real_monitors_layout() {
         let real_now = monitor("SAM78C3#5&REAL&0&UID1", D1);
+        // The pseudo-monitor enumerates at whatever fallback mode Windows picks, not the real
+        // monitor's mode — mode matching must not reject the borrow over that.
         let pseudo_now = WorkArea {
             device_path: "WinDisc".into(),
             gdi_name: "WinDisc".into(),
+            right: 1024,
+            bottom: 728,
+            mon_right: 1024,
+            mon_bottom: 768,
+            dpi: 96,
             ..real_now.clone()
         };
         let mut real = Layout {
