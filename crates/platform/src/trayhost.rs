@@ -27,7 +27,11 @@ const GWLP_USERDATA: i32 = -21;
 
 windows_core::link!("user32.dll" "system" fn SendNotifyMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> windows_core::BOOL);
 windows_core::link!("user32.dll" "system" fn AllowSetForegroundWindow(pid: u32) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn ChangeWindowMessageFilterEx(hwnd: HWND, message: u32, action: u32, filter: *mut core::ffi::c_void) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn QueryFullProcessImageNameW(hprocess: HANDLE, dwflags: u32, lpexename: windows_core::PWSTR, lpdwsize: *mut u32) -> windows_core::BOOL);
+
+/// UIPI action: let the message through the integrity filter.
+const MSGFLT_ALLOW: u32 = 1;
 
 /// Stable identity of one tray icon: the GUID when the sender uses one,
 /// else the owning window + id pair.
@@ -61,19 +65,49 @@ struct Model {
     icons: HashMap<TrayKey, TrayIcon>,
     /// Insertion order for a stable strip — z-order churn must never reorder it.
     order: Vec<TrayKey>,
+    /// Versions seen in `NIM_SETVERSION` for icons the model does not hold —
+    /// the only version source an adopted icon can ever have (rustyfiles'
+    /// adopt.rs: nothing can ask Explorer for it).
+    pending_versions: HashMap<TrayKey, crate::tray_wire::IconVersion>,
 }
 
 impl Model {
-    fn apply(&mut self, req: &crate::tray_wire::notify::NotifyIconRequest) {
+    /// Applies one parsed request. `explorer_accepted` is Explorer's answer to
+    /// the same forwarded bytes (`None` when no answer arrived); `owner_alive`
+    /// is the handler's lookup of the request's owner window.
+    fn apply(
+        &mut self,
+        req: &crate::tray_wire::notify::NotifyIconRequest,
+        explorer_accepted: Option<bool>,
+        owner_alive: bool,
+    ) {
         let d = &req.data;
         let key = if d.guid.0.iter().any(|b| *b != 0) && (d.flags & nif::GUID != 0) {
             TrayKey::Guid(d.guid.0)
         } else {
             TrayKey::HwndId(d.hwnd, d.uid)
         };
-        match req.message {
+        // A modify that carries what an add carries, for an icon Explorer
+        // provably has, is the add this host missed (started after the icon
+        // existed). Every gate is load-bearing — a tip-only animation modify
+        // must never invent an icon.
+        let adopting = req.message == Nim::Modify
+            && !self.icons.contains_key(&key)
+            && explorer_accepted == Some(true)
+            && d.flags & nif::MESSAGE != 0
+            && d.callback_message != 0
+            && d.flags & nif::ICON != 0
+            && d.icon != 0
+            && owner_alive
+            && !(d.flags & nif::STATE != 0 && d.state & d.state_mask & 1 != 0);
+        let message = if adopting { Nim::Add } else { req.message };
+        match message {
             Nim::Add => {
-                let icon = TrayIcon {
+                let fresh = !self.icons.contains_key(&key);
+                if fresh && !self.order.contains(&key) {
+                    self.order.push(key.clone());
+                }
+                let mut icon = TrayIcon {
                     key: key.clone(),
                     hicon: sign_extend_handle(d.icon),
                     tip: d.tip.clone(),
@@ -84,10 +118,35 @@ impl Model {
                     owner_hwnd: d.hwnd,
                     uid: d.uid,
                 };
-                if !self.order.contains(&key) {
-                    self.order.push(key.clone());
+                // Windows forgets an icon's version at every accepted add —
+                // it is version 0 now, and that is a fact, not a guess. The
+                // exception is Explorer's own icon: adopted, or re-added here
+                // while Explorer refused the add — then the version lives in
+                // Explorer's memory and only a remembered SETVERSION knows it.
+                let explorers_own = adopting || (fresh && explorer_accepted == Some(false));
+                if explorers_own {
+                    match self.pending_versions.remove(&key) {
+                        Some(v) => {
+                            icon.version = v;
+                            icon.version_known = true;
+                        }
+                        None => icon.version_known = false,
+                    }
+                } else if !fresh && explorer_accepted == Some(false) {
+                    // Explorer refused a re-add of an icon it already had —
+                    // it kept the icon AND its version; ours stays as known.
+                    if let Some(old) = self.icons.get(&key) {
+                        icon.version = old.version;
+                        icon.version_known = old.version_known;
+                    }
+                } else {
+                    icon.version = crate::tray_wire::IconVersion::default();
+                    icon.version_known = true;
                 }
                 self.icons.insert(key, icon);
+                if adopting {
+                    tracing::info!(uid = d.uid, tip = %d.tip, "trayhost: modify adopted as the missed add");
+                }
             }
             Nim::Modify => {
                 if let Some(icon) = self.icons.get_mut(&key) {
@@ -104,21 +163,25 @@ impl Model {
                         icon.hidden = d.state & d.state_mask & 1 != 0;
                     }
                 }
-                // Modify-of-unknown is NOT adopted as add in v1 — rustyfiles'
-                // adoption heuristic is a documented gap, not an oversight.
             }
             Nim::Delete => {
                 self.icons.remove(&key);
                 self.order.retain(|k| *k != key);
+                self.pending_versions.remove(&key);
             }
             Nim::SetVersion => {
+                let v = match d.timeout_or_version {
+                    3 => crate::tray_wire::IconVersion::V3,
+                    4 => crate::tray_wire::IconVersion::V4,
+                    _ => crate::tray_wire::IconVersion::default(),
+                };
                 if let Some(icon) = self.icons.get_mut(&key) {
                     icon.version_known = true;
-                    icon.version = match d.timeout_or_version {
-                        3 => crate::tray_wire::IconVersion::V3,
-                        4 => crate::tray_wire::IconVersion::V4,
-                        _ => crate::tray_wire::IconVersion::default(),
-                    };
+                    icon.version = v;
+                } else if explorer_accepted == Some(true) {
+                    // An icon Explorer holds and we do not: remember the
+                    // version for the day its program speaks and is adopted.
+                    self.pending_versions.insert(key, v);
                 }
             }
             Nim::SetFocus => {}
@@ -283,6 +346,9 @@ impl TrayHost {
         // SAFETY: plain FFI on our own window.
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+            // An elevated sender's copydata would otherwise bounce off the
+            // integrity filter — its icon would exist in no tray at all.
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, core::ptr::null_mut());
         }
 
         // SAFETY: plain FFI registration query.
@@ -431,32 +497,70 @@ fn handle_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
     // SAFETY: the copydata marshaling guarantees the struct and payload live
     // for the duration of this synchronous in-thread call.
     let cds = unsafe { &*(lparam.0 as *const CopyData) };
-    if !cds.lp_data.is_null() && cds.cb_data > 0 {
+    let parsed = if !cds.lp_data.is_null() && cds.cb_data > 0 {
         let bytes = unsafe { core::slice::from_raw_parts(cds.lp_data, cds.cb_data as usize) };
         // Parse to update the mirror — never to decide delivery: whatever the
         // parser says, the raw bytes still go to Explorer.
-        if let Ok(TrayRequest::Icon(req)) = parse_copydata(cds.dw_data, bytes) {
-            with_host(hwnd, |host| {
-                host.inner.borrow_mut().model.apply(&req);
-                tracing::info!(
-                    message = req.message.name(),
-                    uid = req.data.uid,
-                    tip = %req.data.tip,
-                    icons = host.inner.borrow().model.order.len(),
-                    "trayhost: model applied"
-                );
-            });
+        parse_copydata(cds.dw_data, bytes).ok()
+    } else {
+        None
+    };
+    // Forward FIRST: Explorer's verdict on these exact bytes is an input to
+    // the mirror's rules (adoption needs it), and the sender's wait ends with
+    // Explorer's answer either way.
+    let answer = forward_raw(hwnd, wparam, lparam);
+    if let Some(TrayRequest::Icon(req)) = parsed {
+        // The owner lookup costs a cross-process query — only a modify that
+        // could become the add we missed earns it (rustyfiles' wants_owner).
+        let owner_alive = if req.message == Nim::Modify
+            && req.data.flags & nif::MESSAGE != 0
+            && req.data.callback_message != 0
+            && req.data.flags & nif::ICON != 0
+            && req.data.icon != 0
+        {
+            owner_window_alive(req.data.hwnd)
         } else {
-            tracing::info!(dw_data = cds.dw_data, cb_data = cds.cb_data, "trayhost: unparsed copydata");
-        }
+            false
+        };
+        let verdict = answer.map(|r| r != 0);
+        with_host(hwnd, |host| {
+            host.inner.borrow_mut().model.apply(&req, verdict, owner_alive);
+            tracing::info!(
+                message = req.message.name(),
+                uid = req.data.uid,
+                tip = %req.data.tip,
+                verdict = ?verdict,
+                icons = host.inner.borrow().model.order.len(),
+                "trayhost: model applied"
+            );
+        });
+    } else {
+        tracing::info!(dw_data = cds.dw_data, cb_data = cds.cb_data, "trayhost: unparsed copydata");
     }
-    forward_raw(hwnd, wparam, lparam)
+    answer.unwrap_or(0)
 }
 
-fn forward_raw(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
+/// Whether the request's owner window is a live window of a running process —
+/// an adopted icon with a dead owner would only be dropped again.
+fn owner_window_alive(hwnd: u32) -> bool {
+    let hwnd = HWND(sign_extend_handle(hwnd) as *mut core::ffi::c_void);
+    // SAFETY: plain FFI queries on a window handle.
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid != 0
+    }
+}
+
+/// Forwards the marshaled copydata verbatim. `Some(result)` is Explorer's
+/// answer; `None` means no answer arrived (no tray, or a timeout).
+fn forward_raw(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
     let real = with_host(hwnd, |host| host.inner.borrow().real_tray).flatten();
     let Some(real) = real else {
-        return 0;
+        return None;
     };
     let mut result: usize = 0;
     // SAFETY: forwarding the marshaled copydata verbatim — the timeout keeps a
@@ -477,10 +581,10 @@ fn forward_raw(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
         // delivery as failed rather than silently dropping it.
         tracing::info!("trayhost: forward failed — re-resolving explorer's tray");
         with_host(hwnd, |host| host.resolve_real_tray());
-        return 0;
+        return None;
     }
     tracing::info!(result, "trayhost: forwarded to explorer");
-    result
+    Some(result)
 }
 
 fn with_host<R>(hwnd: HWND, f: impl FnOnce(&TrayHost) -> R) -> Option<R> {
@@ -525,19 +629,114 @@ mod tests {
             trailing_len: 0,
             trailing_word: None,
         };
-        m.apply(&req(Nim::Add, 7, "one"));
-        m.apply(&req(Nim::Add, 8, "two"));
+        m.apply(&req(Nim::Add, 7, "one"), Some(true), true);
+        m.apply(&req(Nim::Add, 8, "two"), Some(true), true);
         assert_eq!(m.snapshot().len(), 2);
         assert_eq!(m.snapshot()[0].tip, "one");
+        assert!(m.snapshot()[0].version_known, "an accepted add resets the version to a known 0");
         // insertion order is stable regardless of z-order churn
-        m.apply(&req(Nim::Modify, 7, "one-renamed"));
+        m.apply(&req(Nim::Modify, 7, "one-renamed"), Some(true), true);
         let snap = m.snapshot();
         assert_eq!(snap[0].tip, "one-renamed");
         assert_eq!(snap[1].tip, "two");
-        m.apply(&req(Nim::Delete, 7, ""));
+        m.apply(&req(Nim::Delete, 7, ""), Some(true), true);
         let snap = m.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].tip, "two");
+    }
+
+    #[test]
+    fn modify_of_unknown_is_adopted_only_with_every_gate() {
+        use crate::tray_wire::notify::{DataTier, Nim, NotifyIconData, NotifyIconRequest};
+        let mut m = Model::default();
+        let data = |flags: u32| NotifyIconData {
+            cb_size: 0,
+            hwnd: 0x1000,
+            uid: 9,
+            flags,
+            callback_message: 0x8000,
+            icon: 0x42,
+            tip: "adoptee".to_string(),
+            state: 0,
+            state_mask: 0,
+            info: String::new(),
+            timeout_or_version: 0,
+            info_title: String::new(),
+            info_flags: 0,
+            guid: crate::tray_wire::WireGuid::default(),
+            balloon_icon: 0,
+            tier: DataTier::Full,
+        };
+        let req = |flags: u32| NotifyIconRequest {
+            message: Nim::Modify,
+            data: data(flags),
+            trailing_len: 0,
+            trailing_word: None,
+        };
+        let full = nif::ICON | nif::TIP | nif::MESSAGE;
+        // No verdict — no proof the icon exists.
+        m.apply(&req(full), None, true);
+        assert_eq!(m.snapshot().len(), 0);
+        // Explorer refused — the icon exists nowhere.
+        m.apply(&req(full), Some(false), true);
+        assert_eq!(m.snapshot().len(), 0);
+        // A dead owner would only be dropped again.
+        m.apply(&req(full), Some(true), false);
+        assert_eq!(m.snapshot().len(), 0);
+        // A tip-only animation modify carries no callback... but ours does —
+        // gate it properly: drop the icon flag, no picture.
+        m.apply(&req(nif::TIP | nif::MESSAGE), Some(true), true);
+        assert_eq!(m.snapshot().len(), 0);
+        // A request to be hidden is honored, not adopted.
+        let mut hidden = req(full | nif::STATE);
+        hidden.data.state = 1;
+        hidden.data.state_mask = 1;
+        m.apply(&hidden, Some(true), true);
+        assert_eq!(m.snapshot().len(), 0);
+        // Every gate passing: the modify IS the missed add.
+        m.apply(&req(full), Some(true), true);
+        assert_eq!(m.snapshot().len(), 1);
+        assert_eq!(m.snapshot()[0].tip, "adoptee");
+        assert!(!m.snapshot()[0].version_known, "an adopted icon's version lives in Explorer");
+    }
+
+    #[test]
+    fn adopted_icon_takes_a_remembered_version() {
+        use crate::tray_wire::notify::{DataTier, Nim, NotifyIconData, NotifyIconRequest};
+        let mut m = Model::default();
+        let data = |uid: u32, tov: u32, flags: u32| NotifyIconData {
+            cb_size: 0,
+            hwnd: 0x1000,
+            uid,
+            flags,
+            callback_message: 0x8000,
+            icon: 0x42,
+            tip: "v4 app".to_string(),
+            state: 0,
+            state_mask: 0,
+            info: String::new(),
+            timeout_or_version: tov,
+            info_title: String::new(),
+            info_flags: 0,
+            guid: crate::tray_wire::WireGuid::default(),
+            balloon_icon: 0,
+            tier: DataTier::Full,
+        };
+        let req = |message: Nim, uid: u32, tov: u32, flags: u32| NotifyIconRequest {
+            message,
+            data: data(uid, tov, flags),
+            trailing_len: 0,
+            trailing_word: None,
+        };
+        // The program set version 4 while the icon lived only in Explorer.
+        m.apply(&req(Nim::SetVersion, 5, 4, 0), Some(true), false);
+        assert_eq!(m.snapshot().len(), 0, "set-version of unknown never adds");
+        // Later its full modify arrives — adopted with the remembered version.
+        m.apply(&req(Nim::Modify, 5, 0, nif::ICON | nif::TIP | nif::MESSAGE), Some(true), true);
+        let snap = m.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].version_known);
+        assert!(matches!(snap[0].version, crate::tray_wire::IconVersion::V4));
     }
 
     #[test]
@@ -568,7 +767,7 @@ mod tests {
             },
             trailing_len: 0,
             trailing_word: None,
-        });
+        }, Some(true), true);
         assert!(matches!(m.snapshot()[0].key, TrayKey::Guid(_)));
     }
 }
