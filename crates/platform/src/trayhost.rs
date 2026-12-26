@@ -203,6 +203,21 @@ fn tray_candidates() -> Vec<WindowInfo> {
     out
 }
 
+impl Drop for TrayHost {
+    /// The host window dies with the band: no zombie MITM intercepting icons
+    /// for a tray that no longer displays them.
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: null first — WM_DESTROY fires synchronously inside the
+            // destroy call, and no message may touch the freeing model after.
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
 impl TrayHost {
     /// Creates the host window and announces `TaskbarCreated` so well-behaved
     /// apps re-add their icons to us. Must run on the thread that pumps the
@@ -279,10 +294,14 @@ impl TrayHost {
                 taskbar_created,
             })),
         });
-        // The wndproc reaches the model through userdata; WM_DESTROY releases it.
-        // SAFETY: the Rc stays alive in userdata until the window dies.
+        // The wndproc reaches the model through userdata — a NON-OWNING pointer:
+        // the app's Rc is the only owner, `Drop` destroys the window before the
+        // memory can free, and WM_DESTROY nulls the slot against any external
+        // destruction order. An owning clone here would keep the count above
+        // zero forever and leak every band lifetime (the self-reference trap).
+        // SAFETY: the pointed-to allocation is stable for the Rc's life.
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(host.clone()) as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&host) as isize);
         }
         host.resolve_real_tray();
         host.announce();
@@ -392,13 +411,9 @@ unsafe extern "system" fn host_wndproc(
         return LRESULT(handle_copydata(hwnd, wparam, lparam) as isize);
     }
     if msg == WM_DESTROY_MSG {
-        // Release the Rc reference creation leaked into userdata.
-        // SAFETY: the pointer is ours, written once at creation.
-        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-        if ptr != 0 {
-            drop(unsafe { Rc::from_raw(ptr as *const TrayHost) });
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
-        }
+        // Null the non-owning userdata pointer — after destruction it dangles.
+        // SAFETY: plain FFI on the dying window.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
     }
     // SAFETY: default processing for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

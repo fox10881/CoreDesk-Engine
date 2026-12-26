@@ -61,6 +61,12 @@ const TASK_BTN_WIDTH_DIP: f32 = 170.0;
 const TASK_BTN_GAP_DIP: f32 = 4.0;
 /// Task icon edge in DIPs.
 const TASK_ICON_DIP: f32 = 22.0;
+/// Tray icon edge in DIPs.
+const TRAY_ICON_DIP: f32 = 18.0;
+/// Gap between tray icons in DIPs.
+const TRAY_GAP_DIP: f32 = 6.0;
+/// Breathing room between the tray strip and the clock.
+const TRAY_CLOCK_PAD_DIP: f32 = 8.0;
 
 /// What a click/hover hit: the band's interactive regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +76,8 @@ enum Region {
     Bar,
     /// A task button — the payload indexes `Core::tasks` at hit time.
     Task(usize),
+    /// A tray icon — indexes `Core::tray_icons`.
+    Tray(usize),
 }
 
 struct Core {
@@ -107,6 +115,14 @@ struct Core {
     icon_bmps: std::collections::HashMap<String, Bitmap>,
     /// The window holding the foreground — the active button's highlight.
     foreground: HWND,
+    /// The tray MITM host — created with the window, destroyed with it.
+    tray_host: Option<std::rc::Rc<coredesk_platform::trayhost::TrayHost>>,
+    /// The mirrored tray icons, newest snapshot.
+    tray_icons: Vec<coredesk_platform::trayhost::TrayIcon>,
+    /// Decoded tray pixels by icon key — re-decoded when the handle changes.
+    tray_pix: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, (isize, Option<coredesk_render::Image>)>,
+    /// Uploaded tray bitmaps — invalidated with the device.
+    tray_bmps: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, Bitmap>,
 }
 
 /// The app-facing handle — `Rc` state lives on the window's thread.
@@ -147,6 +163,10 @@ impl BandHost {
                 icons: std::collections::HashMap::new(),
                 icon_bmps: std::collections::HashMap::new(),
                 foreground: HWND::default(),
+                tray_host: None,
+                tray_icons: Vec::new(),
+                tray_pix: std::collections::HashMap::new(),
+                tray_bmps: std::collections::HashMap::new(),
             })),
         }
     }
@@ -218,6 +238,7 @@ impl BandHost {
                         c.tick();
                         Some(0)
                     }
+                    msg::WM_RBUTTONDOWN => Some(0),
                     msg::WM_LBUTTONUP => {
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let hit = c.region_at(x, y);
@@ -231,8 +252,31 @@ impl BandHost {
                                     .map(|t| (t.hwnd, t.minimized, t.title.clone())),
                                 _ => None,
                             };
+                            let tray = match hit {
+                                Some(Region::Tray(i)) => c.tray_icons.get(i).cloned(),
+                                _ => None,
+                            };
                             drop(c);
-                            activate(hit, hwnd, task);
+                            if let Some(icon) = tray {
+                                deliver_tray(&icon, false);
+                            } else {
+                                activate(hit, hwnd, task);
+                            }
+                        }
+                        Some(0)
+                    }
+                    msg::WM_RBUTTONUP => {
+                        // Right click: tray menus only in v1 — task-button jump
+                        // lists are M4 (they speak ITaskbarList, not this path).
+                        let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
+                        let hit = c.region_at(x, y);
+                        let tray = match hit {
+                            Some(Region::Tray(i)) => c.tray_icons.get(i).cloned(),
+                            _ => None,
+                        };
+                        drop(c);
+                        if let Some(icon) = tray {
+                            deliver_tray(&icon, true);
                         }
                         Some(0)
                     }
@@ -424,6 +468,23 @@ fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_rende
     }
 }
 
+/// Delivers a tray click: the cursor position is the anchor (Explorer's own
+/// rule — menus pop where the pointer is), the version-aware packing is the
+/// ported wire logic.
+fn deliver_tray(icon: &coredesk_platform::trayhost::TrayIcon, right: bool) {
+    use coredesk_platform::tray_wire::click::HostEvent;
+    use coredesk_platform::tray_wire::Point;
+    let cur = window::cursor_pos();
+    let pt = Point { x: cur.x, y: cur.y };
+    let ev = if right {
+        HostEvent::RightClick
+    } else {
+        HostEvent::LeftClick
+    };
+    coredesk_platform::trayhost::TrayHost::deliver(icon, ev, pt);
+    tracing::info!(tip = %icon.tip, right, "band: tray click delivered");
+}
+
 /// The taskbar click contract: a minimized window restores into the
 /// foreground, the foreground window minimizes, anything else just comes
 /// forward. `claim_foreground` does the input-dance the foreground lock
@@ -529,6 +590,23 @@ impl Core {
                     return Some(Region::Task(i));
                 }
             }
+            // Tray icons: right-aligned strip just before the clock, visible
+            // icons only (hidden ones wait for the overflow panel — M4).
+            let visible: Vec<usize> = self
+                .tray_icons
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.hidden)
+                .map(|(i, _)| i)
+                .collect();
+            let strip = visible.len() as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+            let right_edge = width_dip - clock_w - TRAY_CLOCK_PAD_DIP;
+            for (slot, idx) in visible.iter().enumerate() {
+                let bx = right_edge - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+                if x >= bx - 2.0 && x <= bx + TRAY_ICON_DIP + 2.0 {
+                    return Some(Region::Tray(*idx));
+                }
+            }
         }
         if x <= start_w {
             Some(Region::Start)
@@ -584,6 +662,9 @@ impl Core {
         let icons = self.icons.clone();
         let mut icon_bmps = core::mem::take(&mut self.icon_bmps);
         let foreground = self.foreground;
+        let tray = self.tray_icons.clone();
+        let tray_pix = self.tray_pix.clone();
+        let mut tray_bmps = core::mem::take(&mut self.tray_bmps);
         let title_fmt = TextFormat::new("Segoe UI Variable Text", 12.0)
             .or_else(|_| TextFormat::new("Segoe UI", 12.0))
             .ok();
@@ -689,6 +770,51 @@ impl Core {
                     }
                 }
             }
+            // Tray icons: right-aligned before the clock, visible ones only.
+            {
+                let visible: Vec<usize> = tray
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.hidden)
+                    .map(|(i, _)| i)
+                    .collect();
+                let strip = visible.len() as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+                let right_edge = w - clock_w - TRAY_CLOCK_PAD_DIP;
+                for (slot, idx) in visible.iter().enumerate() {
+                    let bx = right_edge - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+                    let icon = &tray[*idx];
+                    paint_button_chrome(
+                        s,
+                        bx - 3.0,
+                        0.0,
+                        TRAY_ICON_DIP + 6.0,
+                        h,
+                        &style,
+                        hover,
+                        pressed,
+                        Region::Tray(*idx),
+                    );
+                    if let Some((_, Some(img))) = tray_pix.get(&icon.key) {
+                        if !tray_bmps.contains_key(&icon.key) {
+                            if let Ok(bmp) = s.create_bitmap(&img.bgra, img.width, img.height) {
+                                tray_bmps.insert(icon.key.clone(), bmp);
+                            }
+                        }
+                        if let Some(bmp) = tray_bmps.get(&icon.key) {
+                            let box_dp = TRAY_ICON_DIP;
+                            let ar = img.width as f32 / img.height.max(1) as f32;
+                            let (iw, ih) = if ar >= 1.0 {
+                                (box_dp, box_dp / ar)
+                            } else {
+                                (box_dp * ar, box_dp)
+                            };
+                            let ix = bx + (TRAY_ICON_DIP - iw) / 2.0;
+                            let iy = (h - ih) / 2.0;
+                            s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), 1.0);
+                        }
+                    }
+                }
+            }
             // Clock: two right-aligned lines inside the clock strip.
             paint_button_chrome(
                 s,
@@ -706,6 +832,7 @@ impl Core {
         });
         self.start_bmp = bmp_slot;
         self.icon_bmps = icon_bmps;
+        self.tray_bmps = tray_bmps;
         match ok {
             Ok(true) => {}
             Ok(false) => {
@@ -763,6 +890,45 @@ impl Core {
         }
     }
 
+    /// The tray strip's feed: snapshot the mirrored icons, decode any new or
+    /// changed handles eagerly (the owner can destroy its HICON at any time —
+    /// a decoded copy never dies with the owner).
+    fn refresh_tray(&mut self) {
+        let Some(host) = self.tray_host.as_ref() else {
+            return;
+        };
+        let snap = host.snapshot();
+        if snap.len() != self.tray_icons.len()
+            || snap
+                .iter()
+                .zip(self.tray_icons.iter())
+                .any(|(a, b)| a.key != b.key || a.hicon != b.hicon || a.hidden != b.hidden)
+        {
+            self.tray_icons = snap;
+        }
+        for icon in self.tray_icons.clone().iter() {
+            let stale = match self.tray_pix.get(&icon.key) {
+                Some((h, _)) => *h != icon.hicon,
+                None => true,
+            };
+            if !stale {
+                continue;
+            }
+            let decoded = coredesk_platform::trayicon_pixels::decode_hicon(icon.hicon).map(|px| {
+                coredesk_render::Image {
+                    width: px.width,
+                    height: px.height,
+                    bgra: px.bgra,
+                }
+            });
+            self.tray_pix.insert(icon.key.clone(), (icon.hicon, decoded));
+        }
+        // drop decodes of icons that left
+        let live: std::collections::HashSet<_> = self.tray_icons.iter().map(|i| i.key.clone()).collect();
+        self.tray_pix.retain(|k, _| live.contains(k));
+        self.tray_bmps.retain(|k, _| live.contains(k));
+    }
+
     /// 500 ms: keep the strip glued to the taskbar's rect and hide it when a
     /// fullscreen window owns the screen. Also the hide keeper — a respawned
     /// Explorer's fresh taskbar is re-hidden here within half a second.
@@ -771,6 +937,7 @@ impl Core {
             h.keeper_tick();
         }
         self.refresh_tasks();
+        self.refresh_tray();
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
