@@ -110,3 +110,20 @@ pub(crate) fn widget_message_allowed(json: &str, allowed: &[&str]) -> bool {
     }
     ok
 }
+
+
+// The settings gallery renders one sandboxed document at a time. Supply the
+// widget handshake locally so previews cannot invoke settings host commands.
+pub(crate) fn build_clock_preview(id: &str, style: &str) -> Option<String> {
+    let doc = build_widget_document(coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id)?;
+    let payload = style.replace('<', "\\u003c");
+    let shim = format!(r#"<script>(()=>{{
+      const callbacks=[];
+      const preview={{addEventListener:(name,fn)=>{{if(name==='message')callbacks.push(fn);}},
+        postMessage:()=>{{}},removeEventListener:()=>{{}}}};
+      Object.defineProperty(window,'chrome',{{value:{{webview:preview}},configurable:false}});
+      addEventListener('DOMContentLoaded',()=>{{for(const fn of callbacks)fn({{data:{payload}}});}});
+    }})();</script>"#);
+    // Put the shim before any user script, after the CSP injected into <head>.
+    Some(doc.replacen(WIDGET_CSP_META, &format!("{}{}", WIDGET_CSP_META, shim), 1))
+}

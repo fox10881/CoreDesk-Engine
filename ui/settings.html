@@ -419,6 +419,17 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   [dir=rtl] .toggle.on::after { transform: translateX(-20px); }
   [dir=rtl] .toggle:not([aria-disabled=true]):hover::after { right: 2px; }
   [dir=rtl] .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(-17px); }
+  #clockStyleSel { display:none; }
+  #clockPicker { color:var(--text); background:var(--sheet, var(--card)); border:1px solid var(--card-stroke); border-radius:16px; padding:20px; width:760px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
+  #clockPicker::backdrop { background:#0009; }
+  .clock-picker-body { display:grid; grid-template-columns:minmax(150px, 1fr) minmax(220px, 2fr); gap:16px; margin:16px 0; }
+  #clockPickerChoices { overflow:auto; max-height:48vh; display:flex; flex-direction:column; gap:6px; }
+  #clockPickerChoices button { text-align:start; flex-shrink:0; white-space:normal; }
+  #clockPickerChoices button[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:-2px; }
+  #clockPreview { min-height:240px; height:40vh; max-height:360px; border-radius:12px; background:linear-gradient(135deg,#28344e,#102030); overflow:hidden; display:grid; place-items:center; }
+  #clockPreview iframe { border:0; width:100%; height:100%; pointer-events:none; }
+  #clockPicker .modal-actions { position:sticky; bottom:0; background:var(--sheet, var(--card)); padding-top:12px; }
+  @media(max-width:540px) { .clock-picker-body { grid-template-columns:1fr; } #clockPickerChoices { max-height:22vh; } #clockPreview { height:200px; min-height:180px; } }
 </style>
 </head>
 <body>
@@ -464,7 +475,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         <button type="button" id="pickVideoWallpaper">打开</button></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE917;</span><div><div class="t">桌面时钟小组件</div><div class="s">无边框时钟、日期与星期 — 拖动移动，从边缘调整大小</div></div></div>
-          <select id="clockStyleSel" data-bind="clockStyle" data-str></select></div>
+          <select id="clockStyleSel" data-bind="clockStyle" data-str hidden></select><button type="button" id="clockPickerOpen" aria-haspopup="dialog"></button></div>
         <div class="card child"><div class="l"><div><div class="t">自动适配壁纸配色</div><div class="s">根据时钟背后壁纸的明暗与主色调自动切换深浅配色并调整强调色，保证文字始终清晰可读</div></div></div>
           <div class="toggle" role="switch" tabindex="0" data-bind="clockAdaptiveColor"></div></div>
         <div class="card child"><div class="l"><div><div class="t">24 小时制时间</div><div class="s">在 12 小时制（含上午/下午）和 24 小时制之间切换时间显示</div></div></div>
@@ -764,6 +775,14 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     </section>
   </main>
 </div>
+<dialog id="clockPicker" aria-labelledby="clockPickerTitle">
+  <div class="t" id="clockPickerTitle">桌面时钟小组件</div>
+  <div class="clock-picker-body">
+    <div id="clockPickerChoices" role="group" aria-labelledby="clockPickerTitle"></div>
+    <div id="clockPreview" aria-live="polite"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="clockPickerCancel">取消</button><button type="button" class="accent" id="clockPickerConfirm">确认</button></div>
+</dialog>
 <div class="modal-veil" id="themeSwitchVeil" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tswTitle" aria-describedby="tswText">
     <div class="t" id="tswTitle">未保存的更改</div>
@@ -1171,6 +1190,67 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     // Reassign after the rebuild — a .value set before the options existed
     // leaves the select displaying index 0 ("none") while state says otherwise.
     sel.value = String(state.settings.clockStyle ?? 'none');
+    document.getElementById('clockPickerOpen').textContent = sel.selectedOptions[0]?.textContent || sel.value;
+
+  }
+
+  const clockPicker = document.getElementById('clockPicker');
+  const clockPreview = document.getElementById('clockPreview');
+  const clockConfirm = document.getElementById('clockPickerConfirm');
+  let clockCandidate = 'none', clockPreviewRequest = 0;
+  function chooseClock(id) {
+    clockCandidate = id;
+    const request = ++clockPreviewRequest;
+    clockPreview.replaceChildren();
+    document.querySelectorAll('#clockPickerChoices button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.clock === id)));
+    clockConfirm.disabled = id !== 'none';
+    if (id === 'none') { clockPreview.textContent = t('无（关闭）'); return; }
+    clockPreview.textContent = t('正在读取…');
+    send({type:'clockPreview', id, request});
+  }
+  document.getElementById('clockPickerOpen').onclick = () => {
+    const sel = document.getElementById('clockStyleSel');
+    const choices = document.getElementById('clockPickerChoices');
+    choices.replaceChildren(...Array.from(sel.options, option => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.dataset.clock = option.value;
+      button.textContent = option.textContent;
+      button.onclick = () => chooseClock(option.value);
+      return button;
+    }));
+    clockPicker.showModal();
+    chooseClock(sel.value || 'none');
+    const selected = Array.from(choices.children).find(b => b.dataset.clock === clockCandidate);
+    selected?.focus();
+    selected?.scrollIntoView({block:'nearest'});
+  };
+  document.getElementById('clockPickerCancel').onclick = () => clockPicker.close();
+  clockPicker.addEventListener('close', () => {
+    ++clockPreviewRequest;
+    clockPreview.replaceChildren();
+    document.getElementById('clockPickerOpen').focus();
+  });
+  clockConfirm.onclick = () => {
+    if (clockConfirm.disabled) return;
+    const sel = document.getElementById('clockStyleSel');
+    if (!Array.from(sel.options).some(o => o.value === clockCandidate)) return;
+    sel.value = clockCandidate;
+    sel.dispatchEvent(new Event('change', {bubbles:true}));
+    renderClockStyles();
+    clockPicker.close();
+  };
+  function receiveClockPreview(m) {
+    if (!clockPicker.open || m.request !== clockPreviewRequest || m.id !== clockCandidate) return;
+    clockPreview.replaceChildren();
+    if (!m.document) { clockPreview.textContent = t('无法加载时钟预览'); return; }
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+    frame.srcdoc = m.document;
+    clockPreview.append(frame);
+    frame.onload = () => { if (clockPicker.open && m.request === clockPreviewRequest) clockConfirm.disabled = false; };
   }
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same
@@ -2147,6 +2227,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
 
   if (wv) wv.addEventListener('message', e => {
     const m = e.data;
+    if (m.type === 'clockPreview') { receiveClockPreview(m); return; }
     if (m.type === 'state') {
       // A refused shortcut's message goes once the shortcut or Peek's switch changes (the CLI,
       // the switch on this page).

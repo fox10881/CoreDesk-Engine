@@ -603,6 +603,7 @@
     "从其他栅栏复制设置": "Copy settings from another fence",
     "复制外观和布局设置；名称、内容和排序规则保持不变": "Copies appearance and layout settings; the name, contents and sorting rules stay unchanged",
     "复制设置的来源栅栏": "Fence to copy settings from",
+    "无法加载时钟预览": "Unable to load clock preview",
     "确认": "Confirm",
     "已复制“{0}”的设置": "Copied settings from “{0}”",
     "将视频设为桌面壁纸": "Apply Video as Desktop Wallpaper",
