@@ -432,6 +432,21 @@ pub(super) struct StaticBaseline {
     mtime: Option<std::time::SystemTime>,
     recorded_at: std::time::SystemTime,
     recorded_instant: std::time::Instant,
+    // During a WorkerW rebuild Windows can report the source instead of
+    // its Transcoded cache. Remember exactly that path and revision.
+    recovered_alias: Option<(PathBuf, std::time::SystemTime)>,
+}
+
+impl StaticBaseline {
+    fn new(path: PathBuf, mtime: Option<std::time::SystemTime>) -> Self {
+        Self {
+            path,
+            mtime,
+            recorded_at: std::time::SystemTime::now(),
+            recorded_instant: Instant::now(),
+            recovered_alias: None,
+        }
+    }
 }
 
 /// A `WmfWallpaperPlayer::start` in flight on a worker; `poll_video_swap`
@@ -3207,13 +3222,8 @@ impl App {
                     == Some(player.path())
                     && player.config() == self.wallpaper_render_config();
                 if still_wanted && VIDEO_SWAP_EPOCH.load(Ordering::SeqCst) == swap.epoch {
-                    self.static_under_video =
-                        Self::static_wallpaper_now().map(|(path, mtime)| StaticBaseline {
-                            path,
-                            mtime,
-                            recorded_at: std::time::SystemTime::now(),
-                            recorded_instant: std::time::Instant::now(),
-                        });
+                    self.static_under_video = Self::static_wallpaper_now()
+                        .map(|(path, mtime)| StaticBaseline::new(path, mtime));
                     // A fresh baseline re-anchors the comparison — a retire armed
                     // under a previous player must not fire on the new one.
                     self.pending_video_retire = None;
@@ -3442,128 +3452,17 @@ impl App {
         coredesk_platform::sysparams::set_desktop_wallpaper(path)
     }
 
-    /// `WM_SETTINGCHANGE`/`SPI_SETDESKWALLPAPER`: a static wallpaper was applied — by us
-    /// (`apply_static_wallpaper` already cleared state, so the guard makes it a no-op) or
-    /// outside the app (Settings > Personalization, Explorer's "Set as desktop background").
-    /// An outside change means wallpaper intent moved to the image, so a running or
-    /// configured video yields — otherwise it keeps covering the image and exports keep
-    /// bundling it.
-    /// `SPI_SETDESKWALLPAPER` broadcast — a static image took the desktop.
-    /// The video yields only when the reported image genuinely differs from
-    /// the baseline recorded at player start: a shell restart can re-assert
-    /// the same wallpaper, and clearing `video_wallpaper_path` on that
-    /// transient made restart kill the video permanently. With no baseline
-    /// recorded the broadcast itself is the evidence (a real apply).
+    /// A broadcast is only a hint. Use the same confirmation as polling:
+    /// Windows also broadcasts when the desktop is temporarily unavailable.
     pub(super) fn on_wallpaper_changed(&mut self) {
         // Whatever now sits behind the widgets may differ — one re-sample
         // per signal (event-driven cadence; the 2.5 s tick never probes).
         // Both no-op unless the widget exists and adaptive is on.
         self.probe_clock_backdrop();
         self.probe_viz_backdrop();
-        if self.wmf_player.is_none() && self.state.config.settings.video_wallpaper_path.is_none() {
-            return;
-        }
-        let now = Self::static_wallpaper_now();
-        let differs = match (self.static_under_video.as_ref(), now.as_ref()) {
-            (Some(b), Some((p, m))) => (b.path.as_path(), b.mtime) != (p.as_path(), *m),
-            _ => true,
-        };
-        if !differs {
-            tracing::debug!(
-                wallpaper = ?now,
-                "wallpaper signal re-asserted the same image; keeping video intent"
-            );
-            return;
-        }
-        if self.is_shell_reassert(&now) {
-            tracing::debug!(
-                wallpaper = ?now,
-                "wallpaper signal inside shell-rebuild window; keeping video"
-            );
-            return;
-        }
-        if let Some(b) = self.static_under_video.as_ref() {
-            // An OLD Transcoded_* cache predating the player's baseline is
-            // Explorer re-asserting a pre-existing transcode, not a user apply.
-            // User files (e.g. Photos copies) keep their original mtimes too,
-            // so only the cache filename may carry this heuristic.
-            if now.as_ref().is_some_and(|(p, m)| {
-                Self::is_transcoded_cache(p) && m.is_some_and(|m| m <= b.recorded_at)
-            }) {
-                tracing::debug!(
-                    wallpaper = ?now,
-                    "wallpaper signal predates video baseline; keeping video intent"
-                );
-                return;
-            }
-            // Inside the post-install window a fresh transcode from a
-            // concurrent shell rebuild is indistinguishable from a user
-            // apply — keep the video; a real apply re-arrives later.
-            if b.recorded_instant.elapsed() < VIDEO_RETIRE_GRACE {
-                tracing::debug!(
-                    wallpaper = ?now,
-                    "wallpaper signal inside post-install grace; keeping video intent"
-                );
-                return;
-            }
-        }
-        if coredesk_platform::wallpaper::slideshow_active() {
-            // A running Windows slideshow broadcasts SETDESKWALLPAPER on every
-            // rotation — a new path/mtime that is not a user apply. Picking a
-            // single picture exits slideshow mode, so real applies still land.
-            tracing::debug!(
-                wallpaper = ?now,
-                "wallpaper signal differs but a slideshow is running; keeping video"
-            );
-            return;
-        }
-        if coredesk_platform::wallpaper::desktops_differ() {
-            tracing::debug!(
-                applied = ?now,
-                "wallpaper signal differs but virtual desktops differ; keeping video"
-            );
-            return;
-        }
-        tracing::info!(
-            player_alive = self.wmf_player.as_ref().is_some_and(|p| p.is_alive()),
-            configured = ?self.state.config.settings.video_wallpaper_path,
-            "external wallpaper change; retiring video wallpaper"
-        );
-        self.invalidate_video_swap();
-        if let Some(p) = self.wmf_player.take() {
-            reap_video_player(p);
-        }
-        self.static_under_video = None;
-        self.state.config.settings.video_wallpaper_path = None;
-        self.state.config.settings.video_master_path = None;
-        // The externally applied image is the current static wallpaper — record
-        // it so exports keep tracking the real background.
-        self.state.config.settings.wallpaper_path =
-            now.as_ref().map(|(p, _)| p.to_string_lossy().into_owned());
-        // `settings_mutated` — not bare `schedule_save` — or the cleared path never
-        // reaches disk (`save_if_dirty` writes only flagged state) and the next
-        // launch resurrects the video.
-        self.settings_mutated();
-    }
-
-    /// Inside the shell-rebuild window after `TaskbarCreated`, a wallpaper
-    /// signal resolving to a file that already existed at respawn time is
-    /// the shell re-asserting the desktop — not a user apply. Only a file
-    /// written after the respawn counts as a genuine new change. `None`
-    /// mtime / unresolvable paths err on keeping the video.
-    fn is_shell_reassert(&self, now: &Option<(PathBuf, Option<std::time::SystemTime>)>) -> bool {
-        let Some(respawn) = self.shell_respawn_wall else {
-            return false;
-        };
-        let Ok(since) = respawn.elapsed() else {
-            return false;
-        };
-        if since > Duration::from_secs(60) {
-            return false;
-        }
-        match now {
-            Some((_, Some(mtime))) => mtime.duration_since(respawn).is_err(),
-            _ => true,
+        if self.wmf_player.is_some() {
+            let current = Self::static_wallpaper_now();
+            self.retire_video_for_static(current.as_ref().map(|(path, _)| path.as_path()));
         }
     }
 
@@ -3608,95 +3507,86 @@ impl App {
     /// goes through `IDesktopWallpaper`). Detected by the reported static path differing
     /// from `static_under_video`, recorded when the player started. `desktops_differ`
     /// guards virtual-desktop switches, which legitimately report another image;
-    /// `is_shell_reassert` covers the transient inside a shell-rebuild window, and the
+    /// the shell respawn timestamp covers transient desktop rebuilds, and the
     /// baseline's `recorded_at`/grace window covers shell rebuilds that overlap our own
     /// launch (a `Transcoded_*` rename or a fresh cache write at cold boot).
     pub(super) fn retire_video_for_static(&mut self, static_path: Option<&Path>) {
-        let player_alive = self.wmf_player.as_ref().is_some_and(|p| p.is_alive());
-        let (Some(baseline), Some(path)) = (self.static_under_video.as_ref(), static_path) else {
-            self.pending_video_retire = None;
+        // Require consecutive, readable reports of the same file revision.
+        // Every uncertain observation disarms an earlier pending retirement.
+        let pending = self.pending_video_retire.take();
+        if !self.wmf_player.as_ref().is_some_and(|p| p.is_alive())
+            || self.video_swap.is_some()
+            || self.video_transcode.is_some()
+        {
+            return;
+        }
+        let Some(path) = static_path else { return };
+        let Ok(meta) = std::fs::metadata(path) else { return };
+        let Ok(mtime) = meta.modified() else { return };
+        if !meta.is_file() || meta.len() == 0 {
+            return;
+        }
+        let Some(baseline) = self.static_under_video.as_ref() else {
+            self.static_under_video = Some(StaticBaseline::new(path.to_owned(), Some(mtime)));
             return;
         };
-        let now = (
-            path.to_path_buf(),
-            std::fs::metadata(path).and_then(|m| m.modified()).ok(),
-        );
-        if !player_alive || (now.0 == baseline.path && now.1 == baseline.mtime) {
-            self.pending_video_retire = None;
+        if (baseline.path == path && baseline.mtime == Some(mtime))
+            || baseline.recovered_alias.as_ref().is_some_and(|(p, t)| p == path && *t == mtime)
+        {
             return;
         }
-        if self.is_shell_reassert(&Some(now.clone())) {
-            tracing::debug!(
-                applied = %now.0.display(),
-                "static wallpaper differs but inside shell-rebuild window; keeping video"
-            );
+        let layer = coredesk_platform::wmf_wallpaper::last_video_layer_change()
+            .filter(|(t, _)| *t >= baseline.recorded_instant);
+        if matches!(layer, Some((_, false))) {
             return;
         }
-        // An OLD Transcoded_* cache predating the player's baseline is Explorer
-        // re-pointing IDesktopWallpaper at a pre-existing cache (its per-monitor
-        // naming differs from the SPI path's). A user-chosen picture keeps its
-        // own mtime — Photos copies included — and must not be gated by it.
-        if Self::is_transcoded_cache(&now.0) && now.1.is_some_and(|m| m <= baseline.recorded_at) {
-            tracing::debug!(
-                applied = %now.0.display(),
-                "static wallpaper report predates video baseline; keeping video"
-            );
+        let cache = Self::is_transcoded_cache(path);
+        if (cache && mtime <= baseline.recorded_at)
+            || coredesk_platform::wallpaper::slideshow_active()
+            || coredesk_platform::wallpaper::desktops_differ()
+        {
             return;
         }
-        // Inside the post-install window a fresh transcode from a
-        // concurrent shell rebuild is indistinguishable from a user apply.
-        if baseline.recorded_instant.elapsed() < VIDEO_RETIRE_GRACE {
-            tracing::debug!(
-                applied = %now.0.display(),
-                "static wallpaper changed inside post-install grace; keeping video"
-            );
-            return;
-        }
-        if coredesk_platform::wallpaper::slideshow_active() {
-            // Slideshow rotation, not a user apply — see `on_wallpaper_changed`.
-            tracing::debug!(
-                applied = %now.0.display(),
-                "static wallpaper differs but a slideshow is running; keeping video"
-            );
-            return;
-        }
-        if coredesk_platform::wallpaper::desktops_differ() {
-            tracing::debug!(
-                applied = %now.0.display(),
-                "static wallpaper changed but virtual desktops differ; keeping video"
-            );
-            return;
-        }
-        // Transient writes during display/power churn must not kill the player:
-        // first sighting only arms a pending retire — a difference that is still
-        // there after the settle window retires for real. A different path
-        // resets the wait (another apply landed in between).
-        match &self.pending_video_retire {
-            Some((since, pending)) if pending == &now.0 => {
-                if since.elapsed() < VIDEO_RETIRE_DEFER {
-                    tracing::debug!(
-                        applied = %now.0.display(),
-                        "static wallpaper still differs; deferring video retire"
-                    );
-                    return;
-                }
+        let since = match pending {
+            Some((since, previous, stamp))
+                if previous == path && stamp == mtime && layer.is_none_or(|(t, _)| t <= since) =>
+            {
+                since
             }
-            _ => {
-                tracing::debug!(
-                    applied = %now.0.display(),
-                    "static wallpaper differs; deferring video retire"
-                );
-                self.pending_video_retire = Some((Instant::now(), now.0.clone()));
-                return;
-            }
+            _ => Instant::now(),
+        };
+        if since.elapsed() < VIDEO_RETIRE_DEFER {
+            self.pending_video_retire = Some((since, path.to_owned(), mtime));
+            return;
         }
-        self.pending_video_retire = None;
+        // A delayed monitor snapshot must agree with the current desktop.
+        if Self::static_wallpaper_now().as_ref().is_none_or(|(p, t)| p != path || *t != Some(mtime)) {
+            return;
+        }
+        // Accept only the exact cache revision / pre-existing source seen
+        // during recovery. Later user-selected images still win normally.
+        if layer.is_some_and(|(t, _)| since.duration_since(t) <= Duration::from_secs(12))
+            && (cache || (Self::is_transcoded_cache(&baseline.path) && mtime <= baseline.recorded_at))
+        {
+            tracing::warn!("video: retaining playback across desktop layer rebuild");
+            if let Some(b) = self.static_under_video.as_mut() {
+                b.recovered_alias = Some((path.to_owned(), mtime));
+            }
+            return;
+        }
+        if baseline.recorded_instant.elapsed() < VIDEO_RETIRE_GRACE
+            || self.shell_respawn_wall.is_some_and(|respawn| {
+                respawn.elapsed().is_ok_and(|d| d <= Duration::from_secs(60)) && mtime < respawn
+            })
+        {
+            return;
+        }
         tracing::info!(
-            applied = %now.0.display(),
+            applied = %path.display(),
             was = %baseline.path.display(),
-            video = %self.wmf_player.as_ref().map(|p| p.path().display().to_string()).unwrap_or_default(),
-            "static image applied over video wallpaper; retiring player"
+            "confirmed external static wallpaper; retiring video player"
         );
+        self.state.config.settings.wallpaper_path = Some(path.to_string_lossy().into_owned());
         self.invalidate_video_swap();
         if let Some(p) = self.wmf_player.take() {
             reap_video_player(p);

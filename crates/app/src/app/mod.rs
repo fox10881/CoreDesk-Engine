@@ -439,7 +439,7 @@ pub struct App {
     /// the retire waits for the difference to persist so a transient re-point
     /// (wake → monitor re-id → SPI resolved to the same image's canonical name)
     /// cannot kill the player. A real user apply only pays one extra check.
-    pending_video_retire: Option<(Instant, PathBuf)>,
+    pending_video_retire: Option<(Instant, PathBuf, std::time::SystemTime)>,
     /// Consecutive WMF start failures observed while the shell was up —
     /// `ensure_video_wallpaper` stops auto-retrying at the cap until
     /// wallpaper intent changes (`invalidate_video_swap` resets it).

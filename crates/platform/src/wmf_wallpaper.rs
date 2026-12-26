@@ -66,6 +66,19 @@ const THUMB_H: usize = 360;
 /// instead of screenshotting its own player.
 pub const VIDEO_WINDOW_CLASS: &str = "CoreDeskEngine.WmfWallpaper";
 
+// WorkerW can disappear on wake without an Explorer restart or TaskbarCreated.
+// Publish both ends of recovery so a long shell outage is covered as well.
+static VIDEO_LAYER: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+fn note_layer_change(attached: bool) {
+    *VIDEO_LAYER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), attached));
+}
+
+/// Last WorkerW transition and whether the video has attached again.
+pub fn last_video_layer_change() -> Option<(Instant, bool)> {
+    *VIDEO_LAYER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // WMF GUIDs for source reader attributes and video subtypes.
 pub(crate) const MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING: GUID =
     GUID::from_u128(0xfb394f3d_ccf1_42ee_bbb3_f9b845d5681d);
@@ -2957,6 +2970,7 @@ unsafe fn run_gpu_attached(
                     // attempt — a restart takes ~10 s, the budget is 30 s. The swap chain
                     // is HWND-agnostic, so only the per-HWND DComp target/visual rebuild.
                     if pending_hwnd.is_none() && !IsWindow(Some(hwnd)).as_bool() {
+                        note_layer_change(false);
                         tracing::warn!(
                             frame_counter,
                             "wmf: video window destroyed; re-attaching to desktop layer"
@@ -2978,6 +2992,7 @@ unsafe fn run_gpu_attached(
                                     Ok(()) => {
                                         reattach_deadline = None;
                                         hwnd = cand;
+                                        note_layer_change(true);
                                         host = new_host;
                                         need_reanchor = true;
                                         tracing::info!(
@@ -3407,6 +3422,7 @@ fn run_player_thread(
                 // while the shell is down (a restart takes ~10 s; budget 30 s)
                 // instead of stopping at the first missing Progman.
                 if pending_hwnd.is_none() && !IsWindow(Some(hwnd)).as_bool() {
+                    note_layer_change(false);
                     tracing::warn!(
                         frame_counter,
                         "wmf: video window destroyed; re-attaching to desktop layer"
@@ -3431,6 +3447,7 @@ fn run_player_thread(
                             let cand = pending_hwnd.take().unwrap();
                             reattach_deadline = None;
                             hwnd = cand;
+                            note_layer_change(true);
                             host = new_host;
                             win_w = w;
                             win_h = h;
