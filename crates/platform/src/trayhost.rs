@@ -242,8 +242,9 @@ impl TrayHost {
         };
         // SAFETY: registration is idempotent for us — ERROR_CLASS_ALREADY_EXISTS
         // (a second band lifetime) is fine, the class shape never changes.
-        unsafe {
-            RegisterClassExW(&wc);
+        let atom = unsafe { RegisterClassExW(&wc) };
+        if atom.0 == 0 {
+            tracing::warn!(error = ?std::io::Error::last_os_error(), "trayhost: class registration failed");
         }
         wc.lpszClassName = windows_core::PCWSTR::null();
 
@@ -272,7 +273,7 @@ impl TrayHost {
             )
         };
         if hwnd.0.is_null() {
-            tracing::warn!("trayhost: host window creation failed");
+            tracing::warn!(error = ?std::io::Error::last_os_error(), "trayhost: host window creation failed");
             return None;
         }
         // Zero alpha: present in z-order — so `FindWindow` hits us before
@@ -303,6 +304,7 @@ impl TrayHost {
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&host) as isize);
         }
+        tracing::info!(hwnd = hwnd.0 as isize, "trayhost: host window up");
         host.resolve_real_tray();
         host.announce();
         Some(host)
@@ -436,12 +438,16 @@ fn handle_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
         if let Ok(TrayRequest::Icon(req)) = parse_copydata(cds.dw_data, bytes) {
             with_host(hwnd, |host| {
                 host.inner.borrow_mut().model.apply(&req);
-                tracing::debug!(
+                tracing::info!(
                     message = req.message.name(),
+                    uid = req.data.uid,
+                    tip = %req.data.tip,
                     icons = host.inner.borrow().model.order.len(),
                     "trayhost: model applied"
                 );
             });
+        } else {
+            tracing::info!(dw_data = cds.dw_data, cb_data = cds.cb_data, "trayhost: unparsed copydata");
         }
     }
     forward_raw(hwnd, wparam, lparam)
@@ -469,9 +475,11 @@ fn forward_raw(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
     if sent.0 == 0 {
         // Explorer may have restarted — re-resolve once, and treat this
         // delivery as failed rather than silently dropping it.
+        tracing::info!("trayhost: forward failed — re-resolving explorer's tray");
         with_host(hwnd, |host| host.resolve_real_tray());
         return 0;
     }
+    tracing::info!(result, "trayhost: forwarded to explorer");
     result
 }
 
