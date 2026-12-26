@@ -53,13 +53,18 @@ windows_core::link!("gdi32.dll" "system" fn GetDIBits(hdc: HDC, hbmp: HBITMAP, s
 windows_core::link!("gdi32.dll" "system" fn GetObjectW(handle: HBITMAP, size: i32, out: *mut core::ffi::c_void) -> i32);
 windows_core::link!("gdi32.dll" "system" fn DeleteObject(obj: HBITMAP) -> windows_core::BOOL);
 
+// GDI's BITMAP exactly — GetObjectW refuses undersized buffers, and bmType
+// comes FIRST (dropping it shifts every field and reads width as zero).
 #[repr(C)]
 #[derive(Default)]
 struct BitmapCore {
+    bm_type: i32,
     width: i32,
     height: i32,
+    width_bytes: i32,
     planes: u16,
     bit_count: u16,
+    bits: usize,
 }
 
 fn bitmap_size(bmp: HBITMAP) -> Option<(u32, u32)> {
@@ -149,6 +154,7 @@ pub fn decode_hicon(hicon: isize) -> Option<IconPixels> {
     // SAFETY: plain FFI query on a handle the owner keeps alive; worst case
     // the call fails and we return None.
     if !unsafe { GetIconInfo(h, &mut info) }.as_bool() {
+        tracing::warn!(hicon, error = ?std::io::Error::last_os_error(), "trayicon: GetIconInfo refused");
         return None;
     }
     // Both bitmaps (when present) are ours to destroy now — GetIconInfo copies.
@@ -165,14 +171,23 @@ pub fn decode_hicon(hicon: isize) -> Option<IconPixels> {
     let _mask_guard = Guard(info.mask);
 
     if !info.color.0.is_null() {
-        let (w, hgt) = bitmap_size(info.color)?;
-        let color = read_dib32(info.color, w, hgt)?;
+        let Some((w, hgt)) = bitmap_size(info.color) else {
+            tracing::warn!(hicon, error = ?std::io::Error::last_os_error(), "trayicon: color bitmap size refused");
+            return None;
+        };
+        let Some(color) = read_dib32(info.color, w, hgt) else {
+            tracing::warn!(hicon, w, hgt, error = ?std::io::Error::last_os_error(), "trayicon: color bits refused");
+            return None;
+        };
         let mask = if info.mask.0.is_null() {
             None
         } else {
             read_dib32(info.mask, w, hgt)
         };
-        let bgra = from_color_and_mask(&color, mask.as_deref(), w, hgt)?;
+        let Some(bgra) = from_color_and_mask(&color, mask.as_deref(), w, hgt) else {
+            tracing::warn!(hicon, "trayicon: color/mask combine refused");
+            return None;
+        };
         return Some(IconPixels {
             width: w,
             height: hgt,
