@@ -28,8 +28,8 @@ use coredesk_platform::window::{
 };
 use coredesk_platform::{HWND, RECT, desktop, monitors, msg, taskbar_area};
 use coredesk_render::{
-    Bitmap, ColorF, FontWeight, Panel, Rect, RenderStack, RoundedRect, TextAlignment, TextFormat,
-    TextLayout, Vector2,
+    Bitmap, ColorF, FontWeight, Panel, ParagraphAlignment, Rect, RenderStack, RoundedRect,
+    TextAlignment, TextFormat, TextLayout, Vector2,
 };
 use windows_composition::{ContainerVisual, DesktopWindowTarget};
 use windows_core::Result;
@@ -67,6 +67,14 @@ const TRAY_ICON_DIP: f32 = 18.0;
 const TRAY_GAP_DIP: f32 = 6.0;
 /// Breathing room between the tray strip and the clock.
 const TRAY_CLOCK_PAD_DIP: f32 = 8.0;
+/// A status-cluster glyph's edge in DIPs.
+const STATUS_ICON_DIP: f32 = 18.0;
+/// Gap between status glyphs in DIPs — tighter than tray icons; they read as one unit.
+const STATUS_GAP_DIP: f32 = 3.0;
+/// Gap between the tray strip and the status cluster in DIPs.
+const TRAY_CLUSTER_PAD_DIP: f32 = 8.0;
+/// Status poll cadence — volume/mute must feel live, but each poll is a COM roundtrip.
+const STATUS_POLL_MS: u128 = 2_000;
 
 /// What a click/hover hit: the band's interactive regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +86,26 @@ enum Region {
     Task(usize),
     /// A tray icon — indexes `Core::tray_icons`.
     Tray(usize),
+    /// A system-status glyph — volume/network/battery.
+    Status(StatusKind),
+}
+
+/// The system indicators Win11 never exposes as tray icons — the band owns them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatusKind {
+    Network,
+    Volume,
+    Battery,
+}
+
+/// The newest status poll — refreshed on the track timer, throttled inside.
+struct StatusState {
+    /// Master volume percent + mute of the default render endpoint.
+    volume: Option<(u8, bool)>,
+    network: bool,
+    /// Charge percent — `None` on battery-less desktops (the slot hides then).
+    battery: Option<u8>,
+    polled_at: std::time::Instant,
 }
 
 struct Core {
@@ -123,6 +151,8 @@ struct Core {
     tray_pix: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, (isize, Option<coredesk_render::Image>)>,
     /// Uploaded tray bitmaps — invalidated with the device.
     tray_bmps: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, Bitmap>,
+    /// The status cluster's newest poll.
+    status: Option<StatusState>,
 }
 
 /// The app-facing handle — `Rc` state lives on the window's thread.
@@ -167,6 +197,7 @@ impl BandHost {
                 tray_icons: Vec::new(),
                 tray_pix: std::collections::HashMap::new(),
                 tray_bmps: std::collections::HashMap::new(),
+                status: None,
             })),
         }
     }
@@ -566,6 +597,19 @@ fn activate(
                 }
             }
         }
+        Some(Region::Status(kind)) => {
+            // Win+A is an injected chord — dead on hardened input pipelines.
+            // The documented jump is the element's settings page (design §3.6).
+            let page = match kind {
+                StatusKind::Volume => "sound",
+                StatusKind::Network => "network",
+                StatusKind::Battery => "batterysaver",
+            };
+            match coredesk_platform::status::open_settings_page(page) {
+                Ok(()) => tracing::info!(page, "band: status cluster clicked — settings page opened"),
+                Err(e) => tracing::warn!(error = %e, page, "band: status settings page failed"),
+            }
+        }
         _ => {}
     }
 }
@@ -589,6 +633,43 @@ impl Core {
         start_w + TASK_BTN_GAP_DIP + idx as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP)
     }
 
+    /// One source of truth for the right strip's geometry in DIPs: tray slots
+    /// as (tray_icons index, x), cluster slots as (kind, x), and the clock's
+    /// width. Paint and hit-testing both read it — a mismatch is a click that
+    /// lands on the wrong icon.
+    fn right_layout(&self, width_dip: f32) -> (Vec<(usize, f32)>, Vec<(StatusKind, f32)>, f32) {
+        let clock_w = CLOCK_WIDTH_DIP;
+        let mut kinds = vec![StatusKind::Network];
+        if self.status.as_ref().is_some_and(|s| s.volume.is_some()) {
+            kinds.push(StatusKind::Volume);
+        }
+        if self.status.as_ref().is_some_and(|s| s.battery.is_some()) {
+            kinds.push(StatusKind::Battery);
+        }
+        let cluster_w = kinds.len() as f32 * (STATUS_ICON_DIP + STATUS_GAP_DIP);
+        let cluster_x0 = width_dip - clock_w - TRAY_CLOCK_PAD_DIP - cluster_w;
+        let cluster: Vec<(StatusKind, f32)> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (*k, cluster_x0 + i as f32 * (STATUS_ICON_DIP + STATUS_GAP_DIP)))
+            .collect();
+        let tray_right = cluster_x0 - TRAY_CLUSTER_PAD_DIP;
+        let visible: Vec<usize> = self
+            .tray_icons
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.hidden)
+            .map(|(i, _)| i)
+            .collect();
+        let strip = visible.len() as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+        let tray: Vec<(usize, f32)> = visible
+            .iter()
+            .enumerate()
+            .map(|(slot, idx)| (*idx, tray_right - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP)))
+            .collect();
+        (tray, cluster, clock_w)
+    }
+
     /// Which region a client-space point (physical px, scaled to DIPs here)
     /// falls into.
     fn region_at(&self, x_px: f32, _y_px: f32) -> Option<Region> {
@@ -609,21 +690,17 @@ impl Core {
                     return Some(Region::Task(i));
                 }
             }
-            // Tray icons: right-aligned strip just before the clock, visible
-            // icons only (hidden ones wait for the overflow panel — M4).
-            let visible: Vec<usize> = self
-                .tray_icons
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| !t.hidden)
-                .map(|(i, _)| i)
-                .collect();
-            let strip = visible.len() as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
-            let right_edge = width_dip - clock_w - TRAY_CLOCK_PAD_DIP;
-            for (slot, idx) in visible.iter().enumerate() {
-                let bx = right_edge - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+            // Tray icons then the status cluster — hidden icons wait for the
+            // overflow panel (M4).
+            let (tray, cluster, _) = self.right_layout(width_dip);
+            for (idx, bx) in tray {
                 if x >= bx - 2.0 && x <= bx + TRAY_ICON_DIP + 2.0 {
-                    return Some(Region::Tray(*idx));
+                    return Some(Region::Tray(idx));
+                }
+            }
+            for (kind, bx) in cluster {
+                if x >= bx - 2.0 && x <= bx + STATUS_ICON_DIP + 2.0 {
+                    return Some(Region::Status(kind));
                 }
             }
         }
@@ -687,6 +764,25 @@ impl Core {
         let title_fmt = TextFormat::new("Segoe UI Variable Text", 12.0)
             .or_else(|_| TextFormat::new("Segoe UI", 12.0))
             .ok();
+        let glyph_fmt = TextFormat::new("Segoe MDL2 Assets", 13.0).ok().map(|f| {
+            f.with_alignment(TextAlignment::Center)
+                .with_paragraph_alignment(ParagraphAlignment::Center)
+        });
+        // Right-strip geometry — the SAME source the hit-test reads.
+        let width_dip = self
+            .panel
+            .as_ref()
+            .map(|p| p.size_px().0 as f32 / self.scale())
+            .unwrap_or(0.0);
+        let (tray_slots, cluster_slots, _) = self.right_layout(width_dip);
+        let (net_on, muted, _batt) = match self.status.as_ref() {
+            Some(s) => (
+                s.network,
+                s.volume.map(|(_, m)| m).unwrap_or(false),
+                s.battery,
+            ),
+            None => (true, false, None),
+        };
         let Some(panel) = self.panel.as_ref() else {
             return;
         };
@@ -789,48 +885,69 @@ impl Core {
                     }
                 }
             }
-            // Tray icons: right-aligned before the clock, visible ones only.
-            {
-                let visible: Vec<usize> = tray
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| !t.hidden)
-                    .map(|(i, _)| i)
-                    .collect();
-                let strip = visible.len() as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
-                let right_edge = w - clock_w - TRAY_CLOCK_PAD_DIP;
-                for (slot, idx) in visible.iter().enumerate() {
-                    let bx = right_edge - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
-                    let icon = &tray[*idx];
+            // Tray icons then the status cluster — geometry precomputed by
+            // right_layout, the exact source the hit-test reads.
+            for (idx, bx) in tray_slots.iter() {
+                let icon = &tray[*idx];
+                paint_button_chrome(
+                    s,
+                    bx - 3.0,
+                    0.0,
+                    TRAY_ICON_DIP + 6.0,
+                    h,
+                    &style,
+                    hover,
+                    pressed,
+                    Region::Tray(*idx),
+                );
+                if let Some((_, Some(img))) = tray_pix.get(&icon.key) {
+                    if !tray_bmps.contains_key(&icon.key) {
+                        if let Ok(bmp) = s.create_bitmap(&img.bgra, img.width, img.height) {
+                            tray_bmps.insert(icon.key.clone(), bmp);
+                        }
+                    }
+                    if let Some(bmp) = tray_bmps.get(&icon.key) {
+                        let box_dp = TRAY_ICON_DIP;
+                        let ar = img.width as f32 / img.height.max(1) as f32;
+                        let (iw, ih) = if ar >= 1.0 {
+                            (box_dp, box_dp / ar)
+                        } else {
+                            (box_dp * ar, box_dp)
+                        };
+                        let ix = bx + (TRAY_ICON_DIP - iw) / 2.0;
+                        let iy = (h - ih) / 2.0;
+                        s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), 1.0);
+                    }
+                }
+            }
+            // Status cluster glyphs — dimmed when the thing they report is off.
+            if let Some(gfmt) = glyph_fmt.as_ref() {
+                for (kind, bx) in cluster_slots.iter() {
                     paint_button_chrome(
                         s,
-                        bx - 3.0,
+                        bx - 2.0,
                         0.0,
-                        TRAY_ICON_DIP + 6.0,
+                        STATUS_ICON_DIP + 4.0,
                         h,
                         &style,
                         hover,
                         pressed,
-                        Region::Tray(*idx),
+                        Region::Status(*kind),
                     );
-                    if let Some((_, Some(img))) = tray_pix.get(&icon.key) {
-                        if !tray_bmps.contains_key(&icon.key) {
-                            if let Ok(bmp) = s.create_bitmap(&img.bgra, img.width, img.height) {
-                                tray_bmps.insert(icon.key.clone(), bmp);
-                            }
-                        }
-                        if let Some(bmp) = tray_bmps.get(&icon.key) {
-                            let box_dp = TRAY_ICON_DIP;
-                            let ar = img.width as f32 / img.height.max(1) as f32;
-                            let (iw, ih) = if ar >= 1.0 {
-                                (box_dp, box_dp / ar)
-                            } else {
-                                (box_dp * ar, box_dp)
-                            };
-                            let ix = bx + (TRAY_ICON_DIP - iw) / 2.0;
-                            let iy = (h - ih) / 2.0;
-                            s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), 1.0);
-                        }
+                    let (glyph, dim) = match kind {
+                        StatusKind::Network => ("\u{E701}", !net_on),
+                        StatusKind::Volume => ("\u{E767}", muted),
+                        StatusKind::Battery => ("\u{E83F}", false),
+                    };
+                    let alpha = if dim { 0.45 } else { 1.0 };
+                    let ink = if style.ink_light {
+                        ColorF::new(0.96, 0.97, 0.98, alpha)
+                    } else {
+                        ColorF::new(0.08, 0.09, 0.11, alpha)
+                    };
+                    if let Ok(gb) = s.create_solid_brush(ink) {
+                        let tr = Rect::new(*bx, 0.0, bx + STATUS_ICON_DIP, h);
+                        s.draw_text(glyph, gfmt, &tr, &gb);
                     }
                 }
             }
@@ -926,6 +1043,8 @@ impl Core {
             tracing::info!(
                 count = snap.len(),
                 tips = ?snap.iter().map(|i| i.tip.as_str()).collect::<Vec<_>>(),
+                hidden = ?snap.iter().map(|i| i.hidden).collect::<Vec<_>>(),
+                hicons = ?snap.iter().map(|i| i.hicon).collect::<Vec<_>>(),
                 "band: tray snapshot changed"
             );
             self.tray_icons = snap;
@@ -947,6 +1066,8 @@ impl Core {
             });
             if decoded.is_none() {
                 tracing::warn!(tip = %icon.tip, hicon = icon.hicon, "band: tray icon decode failed");
+            } else {
+                tracing::info!(tip = %icon.tip, hicon = icon.hicon, "band: tray icon decoded");
             }
             self.tray_pix.insert(icon.key.clone(), (icon.hicon, decoded));
         }
@@ -954,6 +1075,24 @@ impl Core {
         let live: std::collections::HashSet<_> = self.tray_icons.iter().map(|i| i.key.clone()).collect();
         self.tray_pix.retain(|k, _| live.contains(k));
         self.tray_bmps.retain(|k, _| live.contains(k));
+    }
+
+    /// The status cluster's feed — throttled: a poll is a COM roundtrip, and
+    /// a muted cable plugged in two seconds late is invisible to no one.
+    fn refresh_status(&mut self) {
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.polled_at.elapsed().as_millis() < STATUS_POLL_MS)
+        {
+            return;
+        }
+        self.status = Some(StatusState {
+            volume: coredesk_platform::status::master_volume(),
+            network: coredesk_platform::status::network_connected(),
+            battery: coredesk_platform::status::battery_percent(),
+            polled_at: std::time::Instant::now(),
+        });
     }
 
     /// 500 ms: keep the strip glued to the taskbar's rect and hide it when a
@@ -965,6 +1104,7 @@ impl Core {
         }
         self.refresh_tasks();
         self.refresh_tray();
+        self.refresh_status();
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
