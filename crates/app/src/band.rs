@@ -356,6 +356,19 @@ impl BandHost {
         w.set_timer(TIMER_TRACK, TRACK_MS);
         drop(c);
         self.core.borrow_mut().tick();
+        // The tray MITM host rides the band's lifetime — same thread, same
+        // pump. Created before the hide so apps answering its TaskbarCreated
+        // broadcast already find us first in the z-order; a creation failure
+        // degrades to an empty tray strip, never a dead band.
+        {
+            let mut c = self.core.borrow_mut();
+            if c.tray_host.is_none() {
+                c.tray_host = coredesk_platform::trayhost::TrayHost::create();
+                if c.tray_host.is_none() {
+                    tracing::warn!("band: tray MITM host unavailable — tray strip stays empty");
+                }
+            }
+        }
         // The band is up and covering the strip — now the real taskbar's
         // pixels go. A hide failure is not cosmetic (two bars at once), so
         // the band closes back down and the error propagates.
@@ -420,6 +433,12 @@ impl BandHost {
         c.start_bmp = None;
         c._target = None;
         c.occluded = false;
+        // The tray host dies with the band — dropping the last Rc destroys
+        // its window, which un-wins the FindWindow race for Explorer again.
+        c.tray_host = None;
+        c.tray_icons.clear();
+        c.tray_pix.clear();
+        c.tray_bmps.clear();
         c.window = None; // drops last → DestroyWindow after detach
         if let Some(h) = c.hidden.take() {
             h.restore();
@@ -904,6 +923,11 @@ impl Core {
                 .zip(self.tray_icons.iter())
                 .any(|(a, b)| a.key != b.key || a.hicon != b.hicon || a.hidden != b.hidden)
         {
+            tracing::info!(
+                count = snap.len(),
+                tips = ?snap.iter().map(|i| i.tip.as_str()).collect::<Vec<_>>(),
+                "band: tray snapshot changed"
+            );
             self.tray_icons = snap;
         }
         for icon in self.tray_icons.clone().iter() {
@@ -921,6 +945,9 @@ impl Core {
                     bgra: px.bgra,
                 }
             });
+            if decoded.is_none() {
+                tracing::warn!(tip = %icon.tip, hicon = icon.hicon, "band: tray icon decode failed");
+            }
             self.tray_pix.insert(icon.key.clone(), (icon.hicon, decoded));
         }
         // drop decodes of icons that left
