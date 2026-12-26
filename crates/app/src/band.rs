@@ -202,7 +202,7 @@ impl BandHost {
                         c.tick();
                         if was.is_some() && was == hit {
                             drop(c);
-                            activate(hit);
+                            activate(hit, hwnd);
                         }
                         Some(0)
                     }
@@ -394,18 +394,39 @@ fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_rende
     }
 }
 
-/// Injects the keystroke that opens the native flyout. The real taskbar is
-/// hidden but Explorer is very much alive — the flyouts come up styled by
-/// the injected XAML themes, exactly as probed on 2026-12-26.
-fn activate(region: Option<Region>) {
+/// Opens the native flyout for a band region. Both entries go around the
+/// input system entirely — Start through the immersive-shell launcher
+/// service, the clock through the notification center's own protocol —
+/// because injected keystrokes are filtered on hardened machines and after
+/// shell restarts (the 2026-12-26 blackout probe: every injection path
+/// dead, custom hotkeys fine, shell chords dead). Keystroke synthesis
+/// survives only as a last-resort fallback that fails silently and
+/// harmlessly.
+fn activate(region: Option<Region>, hwnd: HWND) {
     match region {
         Some(Region::Start) => {
-            tracing::info!("band: start clicked — injecting LWin");
-            window::key_tap(VK_LWIN, &[]);
+            let hmon = monitors::monitor_from_window(hwnd).0 as isize;
+            match coredesk_platform::shell_launcher::toggle_start(hmon) {
+                Ok(coredesk_platform::shell_launcher::StartToggle::Opened) => {
+                    tracing::info!("band: start clicked — start opened via immersive launcher")
+                }
+                Ok(coredesk_platform::shell_launcher::StartToggle::Dismissed) => {
+                    tracing::info!("band: start clicked — start dismissed via immersive launcher")
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "band: immersive launcher failed — falling back to LWin injection");
+                    window::key_tap(VK_LWIN, &[]);
+                }
+            }
         }
         Some(Region::Clock) => {
-            tracing::info!("band: clock clicked — injecting Win+N");
-            window::key_tap(VK_N, &[VK_LWIN]);
+            match coredesk_platform::shell_launcher::toggle_notification_center() {
+                Ok(()) => tracing::info!("band: clock clicked — notification center toggled via ms-actioncenter"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "band: ms-actioncenter failed — falling back to Win+N injection");
+                    window::key_tap(VK_N, &[VK_LWIN]);
+                }
+            }
         }
         _ => {}
     }
