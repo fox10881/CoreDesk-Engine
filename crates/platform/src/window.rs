@@ -636,10 +636,34 @@ pub fn bring_to_front(hwnd: HWND) {
 /// which the retry is allowed; PowerToys' WindowHelpers do the same. Returns whether `hwnd`
 /// is now in the foreground.
 pub fn claim_foreground(hwnd: HWND) -> bool {
-    // SAFETY: plain FFI calls; the injected event carries no flags, so it has no effect.
+    // SAFETY: plain FFI calls throughout; every attachment is balanced.
     unsafe {
         if SetForegroundWindow(hwnd).as_bool() {
             return true;
+        }
+        // The thread-attachment dance: sharing the foreground thread's input
+        // state makes our SetForegroundWindow call count as the foreground
+        // process's own — the documented-behaviour workaround every taskbar
+        // lands on, and crucially NOT input injection: machines that filter
+        // synthetic input (the 2026-12-26 probe) still honour it. The null
+        // mouse event survives only as a last resort for the shapes attachment
+        // cannot cover.
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() {
+            let mut _pid = 0u32;
+            let fg_tid = GetWindowThreadProcessId(fg, Some(&mut _pid));
+            let our_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != our_tid {
+                windows_core::link!("user32.dll" "system" fn AttachThreadInput(idthread1: u32, idthread2: u32, fattach: windows_core::BOOL) -> windows_core::BOOL);
+                windows_core::link!("kernel32.dll" "system" fn GetCurrentThreadId() -> u32);
+                if AttachThreadInput(our_tid, fg_tid, true.into()).as_bool() {
+                    let ok = SetForegroundWindow(hwnd).as_bool();
+                    let _ = AttachThreadInput(our_tid, fg_tid, false.into());
+                    if ok {
+                        return true;
+                    }
+                }
+            }
         }
         mouse_event(0, 0, 0, 0, 0);
         SetForegroundWindow(hwnd).as_bool()
@@ -739,6 +763,32 @@ pub fn show_maximized(hwnd: HWND) {
 /// Explicitly shows an interactive window, restoring it only if minimized.
 /// SetWindowPos is intentional: a process started hidden must still be able to open
 /// settings later, and reopening an already maximized window must preserve its size.
+/// `SwitchToThisWindow` — the engine Alt-Tab itself uses: sidesteps the
+/// foreground-lockout rules entirely because the call is the same one the
+/// shell's own task switcher makes. Undocumented-but-exported since NT, every
+/// taskbar replacement (rustyfiles included) ends up here when
+/// `SetForegroundWindow` dances fail. Also restores minimized windows.
+pub fn switch_to(hwnd: HWND) -> bool {
+    windows_core::link!("user32.dll" "system" fn SwitchToThisWindow(hwnd: HWND, falt_tab: windows_core::BOOL) -> windows_core::BOOL);
+    // SAFETY: plain FFI call; exported since NT 3.1 though undocumented.
+    unsafe { SwitchToThisWindow(hwnd, true.into()) }.as_bool()
+}
+
+/// The window currently holding the foreground, or the null handle.
+pub fn foreground() -> HWND {
+    // SAFETY: plain FFI query.
+    unsafe { GetForegroundWindow() }
+}
+
+/// `SW_MINIMIZE` — the taskbar-button toggle's other half.
+pub fn minimize(hwnd: HWND) {
+    const SW_MINIMIZE: i32 = 6;
+    // SAFETY: plain FFI call on a top-level window.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
 pub fn show_normal(hwnd: HWND) {
     const SW_RESTORE: i32 = 9;
     // SAFETY: plain FFI call.
