@@ -8,7 +8,7 @@
       "target": "Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill",
       "styles": [
         "Visibility=1",
-        "Fill:=$pbzTaskbarWall"
+        "Fill:=Transparent"
       ]
     },
     {
@@ -465,7 +465,6 @@
     "BorderThickness=0.3,1,0.3,1",
     "R1=6",
     "R2=20",
-    "pbzTaskbarWall=<ImageBrush Stretch=\"UniformToFill\" AlignmentY=\"0.78\" ImageSource=\"pbz-taskbar-bg.jpg\" />",
     "pbzButton=<ImageBrush Stretch=\"Uniform\" ImageSource=\"icone-windows-rouge.png\" />"
   ]
 }

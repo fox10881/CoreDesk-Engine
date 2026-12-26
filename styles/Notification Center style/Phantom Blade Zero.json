@@ -7,7 +7,7 @@
     {
       "target": "Grid#NotificationCenterGrid",
       "styles": [
-        "Background:=$pbzNchWall",
+        "Background:=$Background",
         "BorderBrush:=$BorderBrush",
         "BorderThickness=$BorderThickness",
         "CornerRadius=$PanelRadius",
@@ -626,7 +626,6 @@
     "PanelRadius=13",
     "CardRadius=10",
     "ChipRadius=6",
-    "thumbnailImageSize=70",
-    "pbzNchWall=<ImageBrush Stretch=\"UniformToFill\" ImageSource=\"pbz-nch-bg.jpg\" />"
+    "thumbnailImageSize=70"
   ]
 }
