@@ -114,6 +114,7 @@ pub mod shell_icons;
 pub mod shell_launcher;
 pub mod taskenum;
 pub mod tray_wire;
+pub mod trayhost;
 pub mod shell_menu;
 pub mod shell_notify;
 pub mod start_menu;
