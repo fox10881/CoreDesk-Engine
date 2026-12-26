@@ -53,6 +53,14 @@ const FALLBACK_HEIGHT_DIP: f32 = 48.0;
 const CLOCK_WIDTH_DIP: f32 = 78.0;
 /// Padding between the clock text and the screen edge.
 const CLOCK_MARGIN_DIP: f32 = 10.0;
+/// A task button's width in DIPs — room for the icon and a readable title
+/// fragment; the strip clips what does not fit rather than shrinking buttons
+/// into noise (overflow UX is M4 work).
+const TASK_BTN_WIDTH_DIP: f32 = 170.0;
+/// Gap between task buttons in DIPs.
+const TASK_BTN_GAP_DIP: f32 = 4.0;
+/// Task icon edge in DIPs.
+const TASK_ICON_DIP: f32 = 22.0;
 
 /// What a click/hover hit: the band's interactive regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +68,8 @@ enum Region {
     Start,
     Clock,
     Bar,
+    /// A task button — the payload indexes `Core::tasks` at hit time.
+    Task(usize),
 }
 
 struct Core {
@@ -88,6 +98,15 @@ struct Core {
     queue: CommandQueue,
     dpi: u32,
     device_lost: bool,
+    /// The live task list feeding the middle strip — refreshed on the 500 ms
+    /// track timer, in the stable order the band first saw each window.
+    tasks: Vec<coredesk_platform::taskenum::TaskWindow>,
+    /// Decoded icons by exe key — extracted once per app, forever cached.
+    icons: std::collections::HashMap<String, Option<coredesk_render::Image>>,
+    /// Uploaded per-app bitmaps — invalidated with the device.
+    icon_bmps: std::collections::HashMap<String, Bitmap>,
+    /// The window holding the foreground — the active button's highlight.
+    foreground: HWND,
 }
 
 /// The app-facing handle — `Rc` state lives on the window's thread.
@@ -124,6 +143,10 @@ impl BandHost {
                 queue,
                 dpi: 96,
                 device_lost: false,
+                tasks: Vec::new(),
+                icons: std::collections::HashMap::new(),
+                icon_bmps: std::collections::HashMap::new(),
+                foreground: HWND::default(),
             })),
         }
     }
@@ -201,8 +224,15 @@ impl BandHost {
                         let was = c.pressed.take();
                         c.tick();
                         if was.is_some() && was == hit {
+                            let task = match hit {
+                                Some(Region::Task(i)) => c
+                                    .tasks
+                                    .get(i)
+                                    .map(|t| (t.hwnd, t.minimized, t.title.clone())),
+                                _ => None,
+                            };
                             drop(c);
-                            activate(hit, hwnd);
+                            activate(hit, hwnd, task);
                         }
                         Some(0)
                     }
@@ -394,6 +424,26 @@ fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_rende
     }
 }
 
+/// The taskbar click contract: a minimized window restores into the
+/// foreground, the foreground window minimizes, anything else just comes
+/// forward. `claim_foreground` does the input-dance the foreground lock
+/// needs — the click itself is the real user input that permits it.
+fn focus_task(hwnd: HWND, minimized: bool, title: &str) {
+    let fg = window::foreground();
+    if fg == hwnd && !minimized {
+        window::minimize(hwnd);
+        tracing::info!(title, "band: foreground task minimized");
+        return;
+    }
+    // The alt-tab engine is primary: it sidesteps the foreground lockout no
+    // matter what shell surface happens to be foreground (the 2026-12-26
+    // probe: Search/Start hold it constantly and every injection-flavoured
+    // dance fails against them).
+    let switched = window::switch_to(hwnd);
+    let claimed = switched || window::claim_foreground(hwnd);
+    tracing::info!(title, switched, claimed, "band: task focus requested");
+}
+
 /// Opens the native flyout for a band region. Both entries go around the
 /// input system entirely — Start through the immersive-shell launcher
 /// service, the clock through the notification center's own protocol —
@@ -402,7 +452,15 @@ fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_rende
 /// dead, custom hotkeys fine, shell chords dead). Keystroke synthesis
 /// survives only as a last-resort fallback that fails silently and
 /// harmlessly.
-fn activate(region: Option<Region>, hwnd: HWND) {
+fn activate(
+    region: Option<Region>,
+    hwnd: HWND,
+    task: Option<(HWND, bool, String)>,
+) {
+    if let (Some(Region::Task(_)), Some((tw, minimized, title))) = (region, task) {
+        focus_task(tw, minimized, &title);
+        return;
+    }
     match region {
         Some(Region::Start) => {
             let hmon = monitors::monitor_from_window(hwnd).0 as isize;
@@ -445,6 +503,12 @@ impl Core {
         (self.style.start_width, CLOCK_WIDTH_DIP)
     }
 
+    /// The x a task button starts at, in DIPs.
+    fn task_x(&self, idx: usize) -> f32 {
+        let (start_w, _) = self.layout();
+        start_w + TASK_BTN_GAP_DIP + idx as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP)
+    }
+
     /// Which region a client-space point (physical px, scaled to DIPs here)
     /// falls into.
     fn region_at(&self, x_px: f32, _y_px: f32) -> Option<Region> {
@@ -456,6 +520,16 @@ impl Core {
             .as_ref()
             .map(|p| p.size_px().0 as f32 / scale)
             .unwrap_or(0.0);
+        // Tasks first — their strip sits beside start, so an overlapping x is
+        // theirs before it can be the bare bar's.
+        if x > start_w && x < width_dip - clock_w {
+            for i in 0..self.tasks.len() {
+                let bx = self.task_x(i);
+                if x >= bx && x <= bx + TASK_BTN_WIDTH_DIP {
+                    return Some(Region::Task(i));
+                }
+            }
+        }
         if x <= start_w {
             Some(Region::Start)
         } else if x >= width_dip - clock_w {
@@ -506,6 +580,13 @@ impl Core {
         // the decoded pixels ride the closure, the cache slot lives in self.
         let img = self.start_img.clone();
         let mut bmp_slot = self.start_bmp.take();
+        let tasks = self.tasks.clone();
+        let icons = self.icons.clone();
+        let mut icon_bmps = core::mem::take(&mut self.icon_bmps);
+        let foreground = self.foreground;
+        let title_fmt = TextFormat::new("Segoe UI Variable Text", 12.0)
+            .or_else(|_| TextFormat::new("Segoe UI", 12.0))
+            .ok();
         let Some(panel) = self.panel.as_ref() else {
             return;
         };
@@ -535,6 +616,79 @@ impl Core {
             } else {
                 paint_fallback_logo(s, start_w, h, &style);
             }
+            // Task buttons: chrome, active underline, icon, truncated title.
+            for (i, t) in tasks.iter().enumerate() {
+                let bx = style.start_width + TASK_BTN_GAP_DIP
+                    + i as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP);
+                if bx + TASK_BTN_WIDTH_DIP > w - clock_w {
+                    break;
+                }
+                paint_button_chrome(
+                    s,
+                    bx,
+                    0.0,
+                    TASK_BTN_WIDTH_DIP,
+                    h,
+                    &style,
+                    hover,
+                    pressed,
+                    Region::Task(i),
+                );
+                let active = t.hwnd == foreground && !t.minimized;
+                if active {
+                    let aw = 24.0f32;
+                    let ac = style.accent;
+                    if let Ok(ab) = s.create_solid_brush(ColorF::new(
+                        ac[0] as f32 / 255.0,
+                        ac[1] as f32 / 255.0,
+                        ac[2] as f32 / 255.0,
+                        1.0,
+                    )) {
+                        s.fill_rect(
+                            &Rect::from_xywh(bx + (TASK_BTN_WIDTH_DIP - aw) / 2.0, h - 3.0, aw, 2.0),
+                            &ab,
+                        );
+                    }
+                }
+                if let Some(Some(icon)) = icons.get(&t.exe_name) {
+                    if !icon_bmps.contains_key(&t.exe_name) {
+                        if let Ok(bmp) = s.create_bitmap(&icon.bgra, icon.width, icon.height) {
+                            icon_bmps.insert(t.exe_name.clone(), bmp);
+                        }
+                    }
+                    if let Some(bmp) = icon_bmps.get(&t.exe_name) {
+                        let box_dp = TASK_ICON_DIP;
+                        let ar = icon.width as f32 / icon.height.max(1) as f32;
+                        let (iw, ih) = if ar >= 1.0 {
+                            (box_dp, box_dp / ar)
+                        } else {
+                            (box_dp * ar, box_dp)
+                        };
+                        let ix = bx + 8.0;
+                        let iy = (h - ih) / 2.0;
+                        let alpha = if t.minimized { 0.55 } else { 1.0 };
+                        s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), alpha);
+                    }
+                }
+                if let Some(fmt) = title_fmt.as_ref() {
+                    let tx = bx + 8.0 + TASK_ICON_DIP + 6.0;
+                    // Vertically centred single line — the layout box hugs the text height.
+                    let tl = TextLayout::new(&t.title, fmt, TASK_BTN_WIDTH_DIP, h)
+                        .map(|l| l.metrics().height)
+                        .unwrap_or(14.0);
+                    let ty = ((h - tl) / 2.0).max(0.0);
+                    let tr = Rect::new(tx, ty, bx + TASK_BTN_WIDTH_DIP - 6.0, ty + tl);
+                    let alpha = if t.minimized { 0.55 } else { 1.0 };
+                    let ink = if style.ink_light {
+                        ColorF::new(0.96, 0.97, 0.98, alpha)
+                    } else {
+                        ColorF::new(0.08, 0.09, 0.11, alpha)
+                    };
+                    if let Ok(tb) = s.create_solid_brush(ink) {
+                        s.draw_text(&t.title, fmt, &tr, &tb);
+                    }
+                }
+            }
             // Clock: two right-aligned lines inside the clock strip.
             paint_button_chrome(
                 s,
@@ -551,6 +705,7 @@ impl Core {
             Ok(())
         });
         self.start_bmp = bmp_slot;
+        self.icon_bmps = icon_bmps;
         match ok {
             Ok(true) => {}
             Ok(false) => {
@@ -563,6 +718,51 @@ impl Core {
         }
     }
 
+    /// The middle strip's feed: re-enumerate, keep the order stable (a task
+    /// never jumps because z-order shifted), drop dead windows, append new
+    /// ones, and note what holds the foreground for the active highlight.
+    /// Icons decode lazily — one WIC extraction per exe, cached forever.
+    fn refresh_tasks(&mut self) {
+        let live = coredesk_platform::taskenum::task_windows();
+        self.foreground = window::foreground();
+        let mut ordered: Vec<coredesk_platform::taskenum::TaskWindow> = Vec::with_capacity(live.len());
+        for old in self.tasks.iter() {
+            if let Some(new) = live.iter().find(|t| t.hwnd == old.hwnd) {
+                ordered.push(new.clone());
+            }
+        }
+        for new in live.iter() {
+            if !ordered.iter().any(|t| t.hwnd == new.hwnd) {
+                ordered.push(new.clone());
+            }
+        }
+        if ordered.len() != self.tasks.len()
+            || ordered
+                .iter()
+                .zip(self.tasks.iter())
+                .any(|(a, b)| a.hwnd != b.hwnd || a.title != b.title || a.minimized != b.minimized)
+        {
+            self.tasks = ordered;
+        }
+        for t in self.tasks.clone().iter() {
+            let key = t.exe_name.clone();
+            if key.is_empty() || self.icons.contains_key(&key) {
+                continue;
+            }
+            let size = (TASK_ICON_DIP * self.scale()).round().max(16.0) as u32;
+            let decoded = t.exe_path.as_ref().and_then(|path| {
+                coredesk_platform::shell::shell_image(path, size, true)
+                    .ok()
+                    .map(|img| coredesk_render::Image {
+                        width: img.width,
+                        height: img.height,
+                        bgra: img.bgra,
+                    })
+            });
+            self.icons.insert(key, decoded);
+        }
+    }
+
     /// 500 ms: keep the strip glued to the taskbar's rect and hide it when a
     /// fullscreen window owns the screen. Also the hide keeper — a respawned
     /// Explorer's fresh taskbar is re-hidden here within half a second.
@@ -570,6 +770,7 @@ impl Core {
         if let Some(h) = self.hidden.as_mut() {
             h.keeper_tick();
         }
+        self.refresh_tasks();
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
