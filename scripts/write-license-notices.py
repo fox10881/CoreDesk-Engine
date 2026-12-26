@@ -40,6 +40,8 @@ for package in packages:
         digest = hashlib.sha256(text.encode()).hexdigest()
         entry = sections.setdefault(digest, {"names": [], "text": text})
         entry["names"].append(f"{label} / {path.name}")
+lines.extend(("", "rustyfiles (https://github.com/gelenmedya/rustyfiles)",
+              (ROOT / "third_party/rustyfiles/LICENSE").read_text(encoding="utf-8").strip()))
 for entry in sections.values():
     lines.extend(("", "=" * 72, "\n".join(entry["names"]), "=" * 72, entry["text"]))
 Path(sys.argv[1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
