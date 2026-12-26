@@ -119,6 +119,8 @@ struct State {
     /// Handles of styled elements whose diagnostics instances should be
     /// released when the pump is quiet (`g_elementsToRelease` equivalent).
     to_release: Vec<u64>,
+    overflow_pending: BTreeMap<u64, u64>,
+    overflow_grids: BTreeSet<u64>,
     /// A re-advise replay is in flight — its element burst is legitimate
     /// work (the whole tree re-reported once), so the vtw storm counter
     /// ignores traffic until the replay settles.
@@ -159,6 +161,8 @@ fn state() -> std::sync::MutexGuard<'static, State> {
         wire_rules: None,
         rules_gen: 0,
         to_release: Vec::new(),
+        overflow_pending: BTreeMap::new(),
+        overflow_grids: BTreeSet::new(),
         web_css: None,
         web_injected: BTreeMap::new(),
         web_pending: std::collections::BTreeMap::new(),
@@ -305,6 +309,69 @@ fn in_taskbar_scope(handle: u64, parent: u64, reported_type: &str) -> bool {
     false
 }
 
+// The overflow background is constructed once per flyout and may never
+// report again. Only admit the named tray surface on the pinned shell
+// thread. Never re-advise Explorer or accept a foreign island's callbacks.
+fn overflow_background(element: &VisualElement, ty: &str, parent: u64) -> bool {
+    if crate::is_nch() || !crate::site::is_shell_tray_host() || foreign_island_active() {
+        return false;
+    }
+    if ty == "SystemTray.NotificationAreaOverflow" {
+        return true;
+    }
+    if !taskbar_scope().contains(&parent) {
+        return false;
+    }
+    let named = |name: &str| element.Name.iter().copied().eq(name.encode_utf16());
+    match ty {
+        "Windows.UI.Xaml.Controls.Grid" if named("OverflowRootGrid") => {
+            state().overflow_grids.insert(element.Handle.0);
+            true
+        }
+        "Windows.UI.Xaml.Controls.Border" => {
+            named("OverflowFlyoutBackgroundBorder") || state().overflow_grids.contains(&parent)
+        }
+        _ => false,
+    }
+}
+
+// A drain can race the queued UI job. Keep the diagnostic registration,
+// never the XAML object, until that job runs or is discarded. An old job
+// must not release a recycled handle or a newer report for the same one.
+struct OverflowJob(u64, u64);
+
+impl OverflowJob {
+    fn new(handle: u64) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        state().overflow_pending.insert(handle, token);
+        Self(handle, token)
+    }
+
+    fn current(&self) -> bool {
+        state().overflow_pending.get(&self.0) == Some(&self.1)
+    }
+}
+
+impl Drop for OverflowJob {
+    fn drop(&mut self) {
+        let mut eng = state();
+        if eng.overflow_pending.get(&self.0) == Some(&self.1) {
+            eng.overflow_pending.remove(&self.0);
+            drop(eng);
+            if !crate::command::is_unloaded() {
+                queue_release(self.0);
+            }
+        }
+    }
+}
+
+fn forget_overflow(handle: u64) {
+    let mut eng = state();
+    eng.overflow_pending.remove(&handle);
+    eng.overflow_grids.remove(&handle);
+}
+
 /// `g_elementPropertyModifying` — set while we write a property so the
 /// re-apply callback skips our own writes.
 static MODIFYING: AtomicBool = AtomicBool::new(false);
@@ -424,6 +491,18 @@ fn churn_recently_hot() -> bool {
     }
     s.0.last()
         .is_some_and(|t| now.duration_since(*t).as_millis() < MUTE_WINDOW_MS)
+}
+
+// Panel creation itself updates CHURN on every Add, so consulting the
+// recent-event window for a panel write would always suppress that Add.
+// Keep teardown/release and full-theme sweeps on the original quiet gate.
+// Normal NC writes still go through the element dispatcher and storm brake.
+fn style_blocked() -> bool {
+    if crate::is_nch() {
+        foreign_island_active()
+    } else {
+        churn_recently_hot()
+    }
 }
 
 /// Visual-tree events per second that mean the host is in a layout loop
@@ -2690,7 +2769,7 @@ fn set_or_clear(
     // mid-construction on someone else's tree — a SetValue interleaved
     // there is the planted corruption the drag later reports. The mute
     // only stops intake; this stops the queued write itself.
-    if churn_recently_hot() {
+    if style_blocked() {
         return None;
     }
     let value: Option<IInspectable> = match val {
@@ -3334,7 +3413,7 @@ fn register_reapply(handle: u64, el: &DependencyObject, dp: &DependencyProperty)
 /// The host wrote the property itself — adopt the external value as the new
 /// original, then put our `customValue` back.
 fn reapply_dp(handle: u64, dp: &DependencyProperty) {
-    if churn_recently_hot() {
+    if style_blocked() {
         return;
     }
     let dp_raw = Interface::as_raw(dp) as usize;
@@ -3376,7 +3455,7 @@ fn reapply_dp(handle: u64, dp: &DependencyProperty) {
 /// `SetStyleVariableIfChangedAndPropagate` — re-read the capture, compare
 /// against its own previous value, notify dependents on change.
 fn capture_changed(handle: u64, var: &str, dp: &DependencyProperty) {
-    if churn_recently_hot() {
+    if style_blocked() {
         return;
     }
     let (el, scope) = {
@@ -3566,7 +3645,7 @@ fn propagate_core(var: &str, changed_owner: Option<u64>, scope: usize) {
 /// had a rule, else unapplies. Dynamic picks re-resolve (with skip/unapply);
 /// static picks drop the dynamic bookkeeping first.
 fn on_vsg_state_changed(handle: u64, vsg_name: String, old_state: String, new_state: String) {
-    if churn_recently_hot() {
+    if style_blocked() {
         return;
     }
     MODIFYING.store(true, Ordering::Relaxed);
@@ -3692,7 +3771,7 @@ fn apply_element(
 ) {
     // Callback registrations are element writes too — quench them with the
     // rest of the write surface during a foreign-island burst.
-    if churn_recently_hot() {
+    if style_blocked() {
         return;
     }
     // Phase A — gather buckets keyed by (vsg name, owning element). The mod's
@@ -4328,6 +4407,7 @@ impl TestHooks {
 fn element_has_state(handle: u64) -> bool {
     let eng = state();
     eng.elements.contains_key(&handle)
+        || eng.overflow_pending.contains_key(&handle)
         || eng
             .variables
             .values()
@@ -4903,6 +4983,11 @@ pub fn session_reset() {
     // Scope/immersive marks are handle-keyed too — a recycled handle must
     // never carry a dead island's admission into the new session.
     taskbar_scope().clear();
+    {
+        let mut eng = state();
+        eng.overflow_pending.clear();
+        eng.overflow_grids.clear();
+    }
     immersive().clear();
     foreign_alive().clear();
 }
@@ -5291,7 +5376,8 @@ pub fn on_element(
     // taskbar visibly restyle on every drag attempt.
     // Burst-mute first: a drag-time foreign island's element storm must not
     // reach bookkeeping, materialization, or the deferred-write queue at all.
-    if churn_muted() {
+    let overflow = overflow_background(element, reported_type, parent);
+    if !overflow && churn_muted() {
         crate::tap_log!("styler: churn muted handle={} type={reported_type}", element.Handle.0);
         return;
     }
@@ -5321,6 +5407,7 @@ pub fn on_element(
         queue_release(parent);
         return;
     }
+    let overflow_job = overflow.then(|| OverflowJob::new(element.Handle.0));
     known().insert(element.Handle.0, reported_type.to_string());
     queue_release(element.Handle.0);
     queue_release(parent);
@@ -5448,7 +5535,7 @@ pub fn on_element(
         // No `TryEnqueue` (and no weakref) from inside the callback while a
         // foreign island owns the thread — the deferred element restyles on
         // its next report.
-        if churn_recently_hot() {
+        if style_blocked() && (!overflow || foreign_island_active()) {
             nc_mark_resweep();
             return;
         }
@@ -5462,12 +5549,18 @@ pub fn on_element(
         let handle = element.Handle.0;
         let ty = reported_type.to_string();
         let payload = UiBound(el_weak);
-        post_ui(&d, Prio::Normal, move || {
-            if churn_recently_hot() {
+        let apply = move || {
+            if overflow_job.as_ref().is_some_and(|job| !job.current()) {
+                return Ok(());
+            }
+            if style_blocked() {
                 nc_mark_resweep();
                 return Ok(());
             }
-            if !known().contains_key(&handle) || state().applied.is_none() {
+            if crate::command::is_unloaded()
+                || !known().contains_key(&handle)
+                || state().applied.is_none()
+            {
                 return Ok(());
             }
             let p = &payload;
@@ -5483,10 +5576,32 @@ pub fn on_element(
                 }
             }
             Ok(())
-        });
+        };
+        if overflow && !READVISING.load(Ordering::Acquire) {
+            // Wait off the UI pump. Keep only a weak element and its own
+            // dispatcher. A teardown, detach or expired wait cancels work.
+            let dispatcher = UiBound(d);
+            let _ = std::thread::Builder::new().spawn(move || {
+                for _ in 0..40 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    if crate::command::is_unloaded() || foreign_island_active()
+                        || !known().contains_key(&handle)
+                    {
+                        return;
+                    }
+                    if !churn_recently_hot() {
+                        let queue = &dispatcher;
+                        post_ui(&queue.0, Prio::Normal, apply);
+                        return;
+                    }
+                }
+            });
+        } else {
+            post_ui(&d, Prio::Normal, apply);
+        }
         return;
     }
-    if !churn_recently_hot() {
+    if !crate::is_nch() && !style_blocked() {
         let _ = style_element(element.Handle.0, &el, reported_type, parent);
     } else {
         nc_mark_resweep();
@@ -5503,6 +5618,7 @@ pub fn on_element_removed(handle: u64) {
     // handle is never mistaken for immersive/taskbar-scoped later.
     immersive().remove(&handle);
     taskbar_scope().remove(&handle);
+    forget_overflow(handle);
     known().remove(&handle);
     foreign_root_gone(handle);
     queue_release(handle);
@@ -5572,6 +5688,7 @@ pub fn on_element_removed(handle: u64) {
 pub fn drop_untracked(handle: u64, parent: u64) {
     immersive().remove(&handle);
     taskbar_scope().remove(&handle);
+    forget_overflow(handle);
     known().remove(&handle);
     foreign_root_gone(handle);
     queue_release(handle);
@@ -5639,6 +5756,11 @@ pub fn shutdown() {
     known().clear();
     immersive().clear();
     taskbar_scope().clear();
+    {
+        let mut eng = state();
+        eng.overflow_pending.clear();
+        eng.overflow_grids.clear();
+    }
     foreign_alive().clear();
     reported_types().clear();
     TL_RULES.with(|t| *t.borrow_mut() = (0, Rc::new(Vec::new())));
