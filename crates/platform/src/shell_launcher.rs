@@ -246,6 +246,12 @@ pub fn toggle_notification_center() -> Result<(), LauncherError> {
     open_protocol("ms-actioncenter:")
 }
 
+/// Opens any registered protocol URI (`ms-settings:…`, `ms-actioncenter:`) through the
+/// shell — the injection-free jump for the status cluster's settings pages.
+pub fn open_protocol_uri(uri: &str) -> Result<(), LauncherError> {
+    open_protocol(uri)
+}
+
 /// `ShellExecuteExW` on a registered protocol URI. Plain mask — no IDLIST invocation, no
 /// async games: protocol activation is a shell-internal handoff.
 fn open_protocol(uri: &str) -> Result<(), LauncherError> {

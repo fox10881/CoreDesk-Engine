@@ -112,6 +112,7 @@ pub mod rustyfiles;
 pub mod shell;
 pub mod shell_icons;
 pub mod shell_launcher;
+pub mod status;
 pub mod taskenum;
 pub mod tray_wire;
 pub mod trayhost;
