@@ -1019,19 +1019,27 @@ impl IWv2WebMessageReceived_Impl for WebMessageReceived_Impl {
 /// count instead: each `navigate_to_string` mints one token the next
 /// NavigationStarting consumes, and anything beyond those (injected
 /// links, `location.href`) is cancelled. The control's implicit
-/// `about:blank` navigation is always allowed.
+/// `about:blank` navigation is always allowed. Sandboxed `about:srcdoc`
+/// frames are allowed only on the frame handler for the clock picker preview;
+/// the embedded widget CSP blocks frames nested inside the preview.
 #[implement(IWv2NavigationStarting)]
-struct NavigationStarting(Rc<Cell<usize>>);
+struct NavigationStarting {
+    minted: Rc<Cell<usize>>,
+    allow_srcdoc: bool,
+}
 
 impl IWv2NavigationStarting_Impl for NavigationStarting_Impl {
     fn Invoke(&self, _sender: Ref<IWv2>, args: Ref<IWv2NavigationStartingEventArgs>) -> Result<()> {
         if let Ok(args) = args.ok() {
-            let minted = self.0.get() > 0;
+            let minted = self.minted.get() > 0;
             if minted {
-                self.0.set(self.0.get() - 1);
+                self.minted.set(self.minted.get() - 1);
             } else {
                 let uri = unsafe { args.uri() }.unwrap_or_default();
-                if !uri.is_empty() && !uri.eq_ignore_ascii_case("about:blank") {
+                let allowed_about = uri.is_empty()
+                    || uri.eq_ignore_ascii_case("about:blank")
+                    || (self.allow_srcdoc && uri.eq_ignore_ascii_case("about:srcdoc"));
+                if !allowed_about {
                     let _ = unsafe { args.put_cancel(true) };
                 }
             }
@@ -1432,11 +1440,16 @@ impl CompWebview {
         // Hosted pages are all NavigateToString'd local documents —
         // navigation past the ones we mint a token for, or a popup
         // request, is page-initiated from widget/theme JS and denied.
-        // One token up front covers the initial load below; the frame
-        // handler gets an empty pool (our documents have no iframes).
+        // One token up front covers the initial load below. The frame handler
+        // gets an empty pool and admits only the sandboxed clock preview's
+        // about:srcdoc navigation.
         let nav_tokens = Rc::new(Cell::new(1usize));
         {
-            let nav: IWv2NavigationStarting = NavigationStarting(nav_tokens.clone()).into();
+            let nav: IWv2NavigationStarting = NavigationStarting {
+                minted: nav_tokens.clone(),
+                allow_srcdoc: false,
+            }
+            .into();
             if let Ok(t) = unsafe {
                 webview.add_NavigationStarting(
                     Interface::as_raw(&nav) as *const IWv2NavigationStarting,
@@ -1445,8 +1458,11 @@ impl CompWebview {
                 tokens.push(t);
                 handlers.push(nav.cast()?);
             }
-            let frame_nav: IWv2NavigationStarting =
-                NavigationStarting(Rc::new(Cell::new(0))).into();
+            let frame_nav: IWv2NavigationStarting = NavigationStarting {
+                minted: Rc::new(Cell::new(0)),
+                allow_srcdoc: true,
+            }
+            .into();
             if let Ok(t) = unsafe {
                 webview.add_FrameNavigationStarting(
                     Interface::as_raw(&frame_nav) as *const IWv2NavigationStarting

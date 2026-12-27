@@ -1198,12 +1198,10 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   const clockPreview = document.getElementById('clockPreview');
   const clockConfirm = document.getElementById('clockPickerConfirm');
   let clockCandidate = 'none', clockPreviewRequest = 0;
-  let clockPreviewFrame = null;
   function chooseClock(id) {
     clockCandidate = id;
     const request = ++clockPreviewRequest;
     clockPreview.replaceChildren();
-    clockPreviewFrame = null;
     document.querySelectorAll('#clockPickerChoices button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.clock === id)));
     clockConfirm.disabled = id !== 'none';
@@ -1250,21 +1248,19 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
-    clockPreviewFrame = frame;
-    frame.srcdoc = m.document.replace('</head>', '<script>addEventListener("DOMContentLoaded",()=>parent.postMessage({type:"clockPreviewReady",request:'+m.request+'},"*"))<\/script></head>');
-    clockPreview.append(frame);
+    let loaded = false;
+    frame.onload = () => {
+      loaded = true;
+      if (clockPicker.open && m.request === clockPreviewRequest) clockConfirm.disabled = false;
+    };
+    frame.srcdoc = m.document;
+    clockPreview.replaceChildren(frame);
+    clockConfirm.disabled = false;
     setTimeout(() => {
-      if (clockPicker.open && m.request === clockPreviewRequest && clockPreview.contains(frame))
+      if (clockPicker.open && m.request === clockPreviewRequest && !loaded && clockPreview.contains(frame))
         clockPreview.textContent = t('تعذّر تحميل معاينة الساعة');
     }, 4000);
   }
-  window.addEventListener('message', e => {
-    const m = e.data || {};
-    if (m.type !== 'clockPreviewReady' || m.request !== clockPreviewRequest ||
-        !clockPicker.open || !clockPreviewFrame || e.source !== clockPreviewFrame.contentWindow) return;
-    clockPreview.replaceChildren(clockPreviewFrame);
-    clockConfirm.disabled = false;
-  });
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same
   // id = file stem = English name rule (`Styles\Visualizer Widget\<id>.html`).
