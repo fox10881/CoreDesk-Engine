@@ -2145,6 +2145,9 @@ impl GpuPipeline {
                 0,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
+            // Keep hardware decoding, color conversion and scaling. Opt out of
+            // optional driver post-processing on this wallpaper stream only.
+            video_ctx.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
 
             // Output view straight onto the swap chain's back buffer.
             let back_buffer: ID3D11Texture2D = swapchain.GetBuffer(0).map_err(|e| e.to_string())?;
@@ -3857,13 +3860,18 @@ mod tests {
     #[test]
     fn gpu_zero_copy_pipeline_presents_decoded_frames() {
         let _lock = PIPELINE_TEST_LOCK.lock().unwrap();
-        let path = Path::new(r"C:\Users\yahya\Downloads\WALL\Video Project.mp4");
-        if !path.is_file() {
+        let supplied = std::env::var_os("COREDESK_TEST_VIDEO");
+        let path = supplied
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new(r"C:\Users\yahya\Downloads\WALL\Video Project.mp4"));
+        if supplied.is_none() && !path.is_file() {
             return;
         }
         let _com = ComThreadGuard::init().unwrap();
         let _mf = MfSessionGuard::init().unwrap();
         let Some((device, context, manager)) = create_d3d_device() else {
+            assert!(supplied.is_none(), "hardware video device unavailable");
             return;
         };
         let clean = path.to_string_lossy().to_string();
@@ -3888,6 +3896,11 @@ mod tests {
                 WallpaperRenderConfig::default(),
             )
             .expect("GPU pipeline");
+            assert!(
+                !gp.video_ctx
+                    .VideoProcessorGetStreamAutoProcessingMode(&gp.vp, 0)
+                    .as_bool()
+            );
             for i in 0..3 {
                 let mut rewound = false;
                 let sample =
