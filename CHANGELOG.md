@@ -3,6 +3,21 @@
 All notable changes to CoreDesk Engine are documented here. This changelog
 covers the CoreDesk Engine era; earlier project history lives in git.
 
+## 1.3.6 — 2026-12-30
+
+### Wallpapers and performance
+
+- Choose an image or H.264 MP4 in the same dialog. CoreDesk keeps the video active across Windows wallpaper changes until you select a different background in CoreDesk.
+- The GPU playback path samples preview pixels directly from NV12 frames. It avoids a temporary 31.6 MiB BGRA buffer for each 4K preview and opts out of optional driver post-processing for the wallpaper stream.
+- The audio visualizer stops its animation loop while paused.
+
+### Desktop controls
+
+- Preview and confirm a desktop clock before applying it.
+- Notification panels pick up the active style earlier, and hidden tray icons retain styling as the list changes.
+- Phantom Blade Zero uses translucent shell backgrounds without embedded photos.
+- Choose which desktop surfaces CoreDesk manages and share fence layouts across display modes.
+
 ## 1.3.5 — 2026-12-17
 
 ### rustyfiles coexistence
