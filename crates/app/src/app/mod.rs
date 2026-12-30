@@ -428,26 +428,14 @@ pub struct App {
     /// Toast owed to a user pick whose apply goes through the transcode-then-
     /// swap pipeline — consumed when the player finally installs.
     pending_video_toast: bool,
-    /// The static desktop wallpaper recorded when the video player started. A different
-    /// image reported later means the user applied it over the video (Explorer applies do
-    /// not broadcast `SPI_SETDESKWALLPAPER`) — the image wins and the video retires.
-    /// Baseline static wallpaper under a playing video — `(path, file mtime)` plus the
-    /// recording instants, which anchor the shell re-assert checks at cold boot.
+    /// Baseline static wallpaper under the managed video layer, plus Windows path
+    /// aliases observed while video remains the authoritative desktop background.
     /// `None` when no video has run.
     static_under_video: Option<settings::StaticBaseline>,
-    /// First sighting of a static wallpaper differing from the video's baseline —
-    /// the retire waits for the difference to persist so a transient re-point
-    /// (wake → monitor re-id → SPI resolved to the same image's canonical name)
-    /// cannot kill the player. A real user apply only pays one extra check.
-    pending_video_retire: Option<(Instant, PathBuf, std::time::SystemTime)>,
     /// Consecutive WMF start failures observed while the shell was up —
     /// `ensure_video_wallpaper` stops auto-retrying at the cap until
     /// wallpaper intent changes (`invalidate_video_swap` resets it).
     video_start_failures: u8,
-    /// Wall clock of the last `TaskbarCreated` (Explorer respawn). Wallpaper
-    /// signals inside the rebuild window that only re-assert an already-
-    /// existing file are the shell restoring the desktop, not a user change.
-    shell_respawn_wall: Option<std::time::SystemTime>,
     /// The `theme.json` canvas of the last applied `.cde` — kept so the contain/cover
     /// toggle can re-place fences and re-composite the wallpaper without importing
     /// the theme again. `None` after plain config imports/backup restores and legacy
@@ -1068,9 +1056,9 @@ impl App {
                         msg::WM_SETTINGCHANGE if wparam == SPI_SETDESKWALLPAPER => {
                             sync_desktops_differ(hwnd, &desktops_differ);
                             notify_wallpaper(hwnd);
-                            // A static image was applied — by us (state already cleared;
-                            // the call no-ops) or outside the app (the user's wallpaper
-                            // intent moved to the image; the video must yield).
+                            // Reconcile the static wallpaper beneath our desktop layer.
+                            // External Windows changes keep yielding to configured video;
+                            // CoreDesk's own static apply clears video intent first.
                             if let Ok(mut guard) = cell.try_borrow_mut()
                                 && let Some(app) = guard.as_mut()
                             {
@@ -1173,9 +1161,6 @@ impl App {
                                 && let Some(app) = guard.as_mut()
                             {
                                 app.renew_shell_watch();
-                                // Wallpaper-signal suppression window starts at the
-                                // respawn, not the deferred poke.
-                                app.shell_respawn_wall = Some(std::time::SystemTime::now());
                                 app.note_shell_respawn();
                             } else {
                                 window::set_timer(hwnd, TIMER_SHELL_WATCH_RETRY, 250);
@@ -1574,13 +1559,7 @@ impl App {
             video_transcode_seen: std::collections::HashSet::new(),
             pending_video_toast: false,
             static_under_video: None,
-            pending_video_retire: None,
             video_start_failures: 0,
-            // A fresh process start counts as a shell-rebuild window: on cold
-            // boot (and on restarts while our own shell stylers re-arm) the
-            // wallpaper-signal suppression must cover Explorer's concurrent
-            // init transients exactly like a mid-session TaskbarCreated.
-            shell_respawn_wall: Some(std::time::SystemTime::now()),
             last_theme_meta: None,
             theme_dirty: std::cell::Cell::new(false),
         };

@@ -97,22 +97,32 @@ pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
     }
 }
 
-/// "Open" for an MP4 video file (`*.mp4` only). `None` when the user cancelled.
-pub fn open_mp4(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
+/// "Open" for Windows desktop-image formats or MP4 video. `None` when cancelled.
+pub fn open_wallpaper_media(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);
-    let filter_name = to_wide(coredesk_core::i18n::text("MP4 视频 (*.mp4)"));
-    let filter_spec = to_wide("*.mp4");
+    let image_name = to_wide(coredesk_core::i18n::text("图片"));
+    let image_spec = to_wide(
+        "*.bmp;*.dib;*.gif;*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.tif;*.tiff;*.wdp",
+    );
+    let video_name = to_wide(coredesk_core::i18n::text("MP4 视频 (*.mp4)"));
+    let video_spec = to_wide("*.mp4");
     // SAFETY: COM object created here; all strings outlive the calls.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL as u32)?;
         let base: IFileDialog = dialog.cast()?;
         base.SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
             .ok()?;
-        let spec = COMDLG_FILTERSPEC {
-            pszName: PCWSTR(filter_name.as_ptr()),
-            pszSpec: PCWSTR(filter_spec.as_ptr()),
-        };
-        base.SetFileTypes(1, &spec).ok()?;
+        let specs = [
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(image_name.as_ptr()),
+                pszSpec: PCWSTR(image_spec.as_ptr()),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(video_name.as_ptr()),
+                pszSpec: PCWSTR(video_spec.as_ptr()),
+            },
+        ];
+        base.SetFileTypes(specs.len() as u32, specs.as_ptr()).ok()?;
         base.SetTitle(PCWSTR(title_w.as_ptr())).ok()?;
         let hr = base.Show(owner);
         if hr.is_err() {

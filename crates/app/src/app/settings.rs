@@ -404,36 +404,20 @@ static VIDEO_SWAP_LOCK: Mutex<()> = Mutex::new(());
 /// epoch disposes its fresh player itself — the UI thread never joins it.
 static VIDEO_SWAP_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-/// Post-install suppression window for the video-wallpaper retire checks: a
-/// shell rebuild concurrent with our launch can write a fresh `Transcoded_*`
-/// cache — indistinguishable from a user apply by mtime alone — so for the
-/// first seconds after install a differing static report keeps the video.
-const VIDEO_RETIRE_GRACE: Duration = Duration::from_secs(30);
-/// How long a differing static wallpaper must persist before the video retires —
-/// covers the display/power re-enum window where Windows re-points SPI at the
-/// same image under its canonical name (img19.jpg over the Transcoded baseline).
-const VIDEO_RETIRE_DEFER: Duration = Duration::from_secs(4);
-
 /// Consecutive shell-up start failures before `ensure_video_wallpaper` stops
 /// auto-retrying — a genuinely broken file would otherwise churn a worker
 /// spawn plus first-frame decode on every poll, forever.
 const MAX_VIDEO_START_FAILURES: u8 = 8;
 
-/// The static wallpaper recorded when the video player installed, plus the
-/// recording instants. A reported file predating the install cannot be the
-/// user's response to the video — it is the shell re-asserting a cached
-/// transcode: Explorer re-points `IDesktopWallpaper` at differently-named
-/// `Transcoded_*` files during every rebuild, including the rebuild that
-/// overlaps our own cold boot (where no `shell_respawn_wall` marker exists
-/// yet). The instants carry the pre-existing-file check and the grace window.
+/// Static Windows wallpaper revisions already covered by the active video layer.
+/// CoreDesk owns the visible desktop while a video wallpaper is configured, so
+/// Windows changes are recorded as aliases and cannot retire the video player.
 #[derive(Debug)]
 pub(super) struct StaticBaseline {
     path: PathBuf,
     mtime: Option<std::time::SystemTime>,
-    recorded_at: std::time::SystemTime,
-    recorded_instant: std::time::Instant,
-    // During a WorkerW rebuild Windows can report the source instead of
-    // its Transcoded cache. Remember exactly that path and revision.
+    // Windows may report a different cache/source name (or rewrite the same
+    // file) while rebuilding its desktop. Remember the exact observed revision.
     recovered_alias: Option<(PathBuf, std::time::SystemTime)>,
 }
 
@@ -442,8 +426,6 @@ impl StaticBaseline {
         Self {
             path,
             mtime,
-            recorded_at: std::time::SystemTime::now(),
-            recorded_instant: Instant::now(),
             recovered_alias: None,
         }
     }
@@ -3239,9 +3221,6 @@ impl App {
                 if still_wanted && VIDEO_SWAP_EPOCH.load(Ordering::SeqCst) == swap.epoch {
                     self.static_under_video = Self::static_wallpaper_now()
                         .map(|(path, mtime)| StaticBaseline::new(path, mtime));
-                    // A fresh baseline re-anchors the comparison — a retire armed
-                    // under a previous player must not fire on the new one.
-                    self.pending_video_retire = None;
                     self.video_start_failures = 0;
                     self.wmf_player = Some(player);
                     self.capture_live_wallpapers(Duration::ZERO);
@@ -3477,30 +3456,13 @@ impl App {
         self.probe_viz_backdrop();
         if self.wmf_player.is_some() {
             let current = Self::static_wallpaper_now();
-            self.retire_video_for_static(current.as_ref().map(|(path, _)| path.as_path()));
+            self.preserve_video_over_static(current.as_ref().map(|(path, _)| path.as_path()));
         }
     }
 
-    /// A Windows-managed transcode cache — `%APPDATA%\Microsoft\Windows\Themes\`
-    /// `Transcoded*` files. The only paths whose old mtime proves a shell
-    /// re-assert rather than a user apply: Explorer re-points IDesktopWallpaper
-    /// at these pre-existing caches on rebuild. Photos copies and user files
-    /// keep their ORIGINAL mtime too, so extending the mtime heuristic to them
-    /// would reject every re-applied older picture forever.
-    fn is_transcoded_cache(p: &Path) -> bool {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("Transcoded"))
-            && p.parent()
-                .and_then(|d| d.file_name())
-                .and_then(|d| d.to_str())
-                .is_some_and(|d| d.eq_ignore_ascii_case("Themes"))
-    }
-
     /// The static wallpaper `(path, file mtime)` as `IDesktopWallpaper` resolves it —
-    /// the same provider `follow_snapshot` compares `static_under_video` against, so a
-    /// SPI↔IDW divergence (`TranscodedWallpaper` vs the source path) cannot look like a
-    /// user apply. The mtime tells a shell re-assert (pre-existing file) from a user pick.
+    /// the same provider `follow_snapshot` compares `static_under_video` against. The
+    /// mtime lets the video layer remember a rewritten cache as a distinct revision.
     fn static_wallpaper_now() -> Option<(PathBuf, Option<std::time::SystemTime>)> {
         coredesk_platform::wallpaper::query()
             .ok()
@@ -3517,18 +3479,12 @@ impl App {
             })
     }
 
-    /// A static image applied over a running video retires it — for applies the
-    /// `SPI_SETDESKWALLPAPER` broadcast misses (Explorer's "Set as desktop background"
-    /// goes through `IDesktopWallpaper`). Detected by the reported static path differing
-    /// from `static_under_video`, recorded when the player started. `desktops_differ`
-    /// guards virtual-desktop switches, which legitimately report another image;
-    /// the shell respawn timestamp covers transient desktop rebuilds, and the
-    /// baseline's `recorded_at`/grace window covers shell rebuilds that overlap our own
-    /// launch (a `Transcoded_*` rename or a fresh cache write at cold boot).
-    pub(super) fn retire_video_for_static(&mut self, static_path: Option<&Path>) {
-        // Require consecutive, readable reports of the same file revision.
-        // Every uncertain observation disarms an earlier pending retirement.
-        let pending = self.pending_video_retire.take();
+    /// CoreDesk owns the visible desktop while a video wallpaper is configured.
+    /// Windows can still update its hidden static wallpaper through Settings or
+    /// IDesktopWallpaper; treat each stable report as an alias and keep the video
+    /// layer authoritative. Explicit static choices made inside CoreDesk go through
+    /// `apply_static_wallpaper`, which clears video intent before applying the image.
+    pub(super) fn preserve_video_over_static(&mut self, static_path: Option<&Path>) {
         if !self.wmf_player.as_ref().is_some_and(|p| p.is_alive())
             || self.video_swap.is_some()
             || self.video_transcode.is_some()
@@ -3551,80 +3507,62 @@ impl App {
             return;
         }
         let layer = coredesk_platform::wmf_wallpaper::last_video_layer_change()
-            .filter(|(t, _)| *t >= baseline.recorded_instant);
+            .filter(|(t, _)| t.elapsed() <= Duration::from_secs(12));
         if matches!(layer, Some((_, false))) {
             return;
         }
-        let cache = Self::is_transcoded_cache(path);
-        if (cache && mtime <= baseline.recorded_at)
-            || coredesk_platform::wallpaper::slideshow_active()
-            || coredesk_platform::wallpaper::desktops_differ()
-        {
-            return;
-        }
-        let since = match pending {
-            Some((since, previous, stamp))
-                if previous == path && stamp == mtime && layer.is_none_or(|(t, _)| t <= since) =>
-            {
-                since
-            }
-            _ => Instant::now(),
-        };
-        if since.elapsed() < VIDEO_RETIRE_DEFER {
-            self.pending_video_retire = Some((since, path.to_owned(), mtime));
-            return;
-        }
-        // A delayed monitor snapshot must agree with the current desktop.
         if Self::static_wallpaper_now().as_ref().is_none_or(|(p, t)| p != path || *t != Some(mtime)) {
-            return;
-        }
-        // Accept only the exact cache revision / pre-existing source seen
-        // during recovery. Later user-selected images still win normally.
-        if layer.is_some_and(|(t, _)| since.duration_since(t) <= Duration::from_secs(12))
-            && (cache || (Self::is_transcoded_cache(&baseline.path) && mtime <= baseline.recorded_at))
-        {
-            tracing::warn!("video: retaining playback across desktop layer rebuild");
-            if let Some(b) = self.static_under_video.as_mut() {
-                b.recovered_alias = Some((path.to_owned(), mtime));
-            }
-            return;
-        }
-        if baseline.recorded_instant.elapsed() < VIDEO_RETIRE_GRACE
-            || self.shell_respawn_wall.is_some_and(|respawn| {
-                respawn.elapsed().is_ok_and(|d| d <= Duration::from_secs(60)) && mtime < respawn
-            })
-        {
             return;
         }
         tracing::info!(
             applied = %path.display(),
             was = %baseline.path.display(),
-            "confirmed external static wallpaper; retiring video player"
+            "keeping CoreDesk video wallpaper active over Windows wallpaper change"
         );
-        self.state.config.settings.wallpaper_path = Some(path.to_string_lossy().into_owned());
-        self.invalidate_video_swap();
-        if let Some(p) = self.wmf_player.take() {
-            reap_video_player(p);
+        if let Some(b) = self.static_under_video.as_mut() {
+            b.recovered_alias = Some((path.to_owned(), mtime));
         }
-        self.static_under_video = None;
-        self.state.config.settings.video_wallpaper_path = None;
-        self.state.config.settings.video_master_path = None;
-        self.settings_mutated();
     }
 
     pub(super) fn pick_video_wallpaper(&mut self) {
         let owner = self.settings.as_ref().map(|h| h.hwnd());
-        match coredesk_platform::filedialog::open_mp4(
+        match coredesk_platform::filedialog::open_wallpaper_media(
             owner,
-            coredesk_core::i18n::text("将视频设为桌面壁纸"),
+            coredesk_core::i18n::text("设置桌面背景"),
         ) {
-            Ok(Some(path)) => self.apply_video_wallpaper(&path),
+            Ok(Some(path)) if Self::is_mp4_wallpaper(&path) => self.apply_video_wallpaper(&path),
+            Ok(Some(path)) if Self::is_supported_wallpaper_image(&path) => {
+                let value = path.to_string_lossy();
+                if !self.apply_static_wallpaper(&value) {
+                    self.settings_error(coredesk_core::i18n::text("无法应用桌面背景"));
+                }
+            }
+            Ok(Some(_)) => self.settings_error(coredesk_core::i18n::text(
+                "请选择 Windows 支持的图片格式或 MP4 视频",
+            )),
             Ok(None) => {}
             Err(e) => self.settings_error(&coredesk_core::i18n::format(
                 "无法打开文件对话框：{0}",
                 &[e.to_string()],
             )),
         }
+    }
+
+    fn is_supported_wallpaper_image(path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "bmp" | "dib" | "gif" | "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "tif" | "tiff" | "wdp"
+                )
+            })
+    }
+
+    fn is_mp4_wallpaper(path: &Path) -> bool {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
     }
 
     pub(super) fn apply_video_wallpaper(&mut self, path: &Path) {
@@ -3722,10 +3660,9 @@ impl App {
                 .filter(|p| p.is_file())
         });
         let static_src = spi.clone().or_else(|| idw.clone().flatten());
-        // A static image applied after the video started overrides it — including
-        // Explorer applies that broadcast nothing. The comparison uses the same
-        // IDW-resolved provider as the recorded baseline (`static_wallpaper_now`).
-        self.retire_video_for_static(
+        // Keep video wallpaper ownership when Windows changes its underlying
+        // static image; the IDW-resolved report is used to remember the alias.
+        self.preserve_video_over_static(
             Self::static_wallpaper_now()
                 .as_ref()
                 .map(|(p, _)| p.as_path()),

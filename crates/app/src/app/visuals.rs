@@ -1018,10 +1018,9 @@ impl App {
         snapshot: &wallpaper::WallpaperSnapshot,
         reason: &str,
     ) {
-        // A static image applied over a running video retires it before backdrops
-        // are rebuilt — Explorer applies broadcast nothing (IDesktopWallpaper path),
-        // so the snapshot itself is the detection.
-        self.retire_video_for_static(snapshot.monitors.iter().find_map(|m| m.path.as_deref()));
+        // Keep the configured video authoritative if Windows reports a changed
+        // static wallpaper (Explorer may use IDesktopWallpaper without a broadcast).
+        self.preserve_video_over_static(snapshot.monitors.iter().find_map(|m| m.path.as_deref()));
         self.detect_live_wallpapers(snapshot);
         self.show_wallpaper(snapshot, reason);
         self.capture_live_wallpapers(LIVE_REFRESH);
