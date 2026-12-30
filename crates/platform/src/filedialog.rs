@@ -101,9 +101,8 @@ pub fn pick_folder(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> 
 pub fn open_wallpaper_media(owner: Option<HWND>, title: &str) -> Result<Option<PathBuf>> {
     let title_w = to_wide(title);
     let image_name = to_wide(coredesk_core::i18n::text("图片"));
-    let image_spec = to_wide(
-        "*.bmp;*.dib;*.gif;*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.tif;*.tiff;*.wdp",
-    );
+    let image_spec =
+        to_wide("*.bmp;*.dib;*.gif;*.jpg;*.jpeg;*.jpe;*.jfif;*.png;*.tif;*.tiff;*.wdp");
     let video_name = to_wide(coredesk_core::i18n::text("MP4 视频 (*.mp4)"));
     let video_spec = to_wide("*.mp4");
     // SAFETY: COM object created here; all strings outlive the calls.

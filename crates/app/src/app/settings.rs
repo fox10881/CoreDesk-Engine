@@ -996,7 +996,12 @@ impl App {
     /// Distils the active taskbar style into the band palette plus the
     /// themed start-button image resolved to disk (missing pieces degrade
     /// per-role — see [`coredesk_core::band_style::distill`]).
-    pub(super) fn band_style_for(id: &str) -> (coredesk_core::band_style::BandStyle, Option<std::path::PathBuf>) {
+    pub(super) fn band_style_for(
+        id: &str,
+    ) -> (
+        coredesk_core::band_style::BandStyle,
+        Option<std::path::PathBuf>,
+    ) {
         let mut style = coredesk_core::band_style::BandStyle::default();
         if id.is_empty() {
             return (style, None);
@@ -1006,7 +1011,8 @@ impl App {
         };
         style = coredesk_core::band_style::distill(&theme);
         let image = style.start_image.as_ref().and_then(|name| {
-            let json = coredesk_core::styles_fs::resolve_file(coredesk_core::styles_fs::TASKBAR_DIR, id)?;
+            let json =
+                coredesk_core::styles_fs::resolve_file(coredesk_core::styles_fs::TASKBAR_DIR, id)?;
             let path = json.parent()?.join(name);
             path.exists().then_some(path)
         });
@@ -1892,18 +1898,22 @@ impl App {
                 }
             }
             Some("clockPreview") => {
-                if let (Some(id), Some(request), Some(host)) =
-                    (v["id"].as_str(), v["request"].as_u64(), self.settings.as_ref())
-                {
+                if let (Some(id), Some(request), Some(host)) = (
+                    v["id"].as_str(),
+                    v["request"].as_u64(),
+                    self.settings.as_ref(),
+                ) {
                     let mut settings = self.state.config.settings.clone();
                     settings.clock_style = id.to_owned();
-                    let document = crate::widget_doc::build_clock_preview(
-                        id, &clock_style_json(&settings),
+                    let document =
+                        crate::widget_doc::build_clock_preview(id, &clock_style_json(&settings));
+                    host.post_json(
+                        &serde_json::json!({
+                            "type": "clockPreview", "id": id,
+                            "request": request, "document": document,
+                        })
+                        .to_string(),
                     );
-                    host.post_json(&serde_json::json!({
-                        "type": "clockPreview", "id": id,
-                        "request": request, "document": document,
-                    }).to_string());
                 }
             }
             // The clock widget page is live: arm its design, then reveal.
@@ -3492,7 +3502,9 @@ impl App {
             return;
         }
         let Some(path) = static_path else { return };
-        let Ok(meta) = std::fs::metadata(path) else { return };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
         let Ok(mtime) = meta.modified() else { return };
         if !meta.is_file() || meta.len() == 0 {
             return;
@@ -3502,7 +3514,10 @@ impl App {
             return;
         };
         if (baseline.path == path && baseline.mtime == Some(mtime))
-            || baseline.recovered_alias.as_ref().is_some_and(|(p, t)| p == path && *t == mtime)
+            || baseline
+                .recovered_alias
+                .as_ref()
+                .is_some_and(|(p, t)| p == path && *t == mtime)
         {
             return;
         }
@@ -3511,7 +3526,10 @@ impl App {
         if matches!(layer, Some((_, false))) {
             return;
         }
-        if Self::static_wallpaper_now().as_ref().is_none_or(|(p, t)| p != path || *t != Some(mtime)) {
+        if Self::static_wallpaper_now()
+            .as_ref()
+            .is_none_or(|(p, t)| p != path || *t != Some(mtime))
+        {
             return;
         }
         tracing::info!(
@@ -3549,14 +3567,22 @@ impl App {
     }
 
     fn is_supported_wallpaper_image(path: &Path) -> bool {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "bmp" | "dib" | "gif" | "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "tif" | "tiff" | "wdp"
-                )
-            })
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "bmp"
+                    | "dib"
+                    | "gif"
+                    | "jpg"
+                    | "jpeg"
+                    | "jpe"
+                    | "jfif"
+                    | "png"
+                    | "tif"
+                    | "tiff"
+                    | "wdp"
+            )
+        })
     }
 
     fn is_mp4_wallpaper(path: &Path) -> bool {

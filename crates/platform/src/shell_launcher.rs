@@ -68,8 +68,12 @@ unsafe fn vmethod(obj: *mut c_void, idx: usize) -> VtableEntry {
     }
 }
 
-type FnQueryService =
-    unsafe extern "system" fn(*mut c_void, *const windows_core::GUID, *const windows_core::GUID, *mut *mut c_void) -> i32;
+type FnQueryService = unsafe extern "system" fn(
+    *mut c_void,
+    *const windows_core::GUID,
+    *const windows_core::GUID,
+    *mut *mut c_void,
+) -> i32;
 type FnRelease = unsafe extern "system" fn(*mut c_void) -> u32;
 type FnShowStartView = unsafe extern "system" fn(*mut c_void, i32, i32) -> i32;
 type FnDismiss = unsafe extern "system" fn(*mut c_void) -> i32;
@@ -120,14 +124,25 @@ fn acquire() -> Result<Launcher, LauncherError> {
             &mut shell,
         );
         if hr < 0 || shell.is_null() {
-            return Err(LauncherError { step: "CoCreateInstance(ImmersiveShell)", hr });
+            return Err(LauncherError {
+                step: "CoCreateInstance(ImmersiveShell)",
+                hr,
+            });
         }
         let query: FnQueryService = core::mem::transmute(vmethod(shell, 3));
         let mut launcher: *mut c_void = core::ptr::null_mut();
-        let hr = query(shell, &SID_IMMERSIVE_LAUNCHER, &IID_IMMERSIVE_LAUNCHER_10RS, &mut launcher);
+        let hr = query(
+            shell,
+            &SID_IMMERSIVE_LAUNCHER,
+            &IID_IMMERSIVE_LAUNCHER_10RS,
+            &mut launcher,
+        );
         if hr < 0 || launcher.is_null() {
             release(shell);
-            return Err(LauncherError { step: "QueryService(ImmersiveLauncher)", hr });
+            return Err(LauncherError {
+                step: "QueryService(ImmersiveLauncher)",
+                hr,
+            });
         }
         Ok(Launcher { shell, launcher })
     }
@@ -142,7 +157,10 @@ impl Launcher {
             let mut visible = 0i32;
             let hr = f(self.launcher, &mut visible);
             if hr < 0 {
-                return Err(LauncherError { step: "IsVisible", hr });
+                return Err(LauncherError {
+                    step: "IsVisible",
+                    hr,
+                });
             }
             Ok(visible != 0)
         }
@@ -157,7 +175,10 @@ impl Launcher {
                 let connect: FnConnectToMonitor = core::mem::transmute(vmethod(self.launcher, 10));
                 let hr = connect(self.launcher, monitor_obj);
                 if hr < 0 {
-                    return Err(LauncherError { step: "ConnectToMonitor", hr });
+                    return Err(LauncherError {
+                        step: "ConnectToMonitor",
+                        hr,
+                    });
                 }
             }
             let show: FnShowStartView = core::mem::transmute(vmethod(self.launcher, 3));
@@ -165,7 +186,10 @@ impl Launcher {
             // connected monitor"; the flags word stays zero on every observed caller.
             let hr = show(self.launcher, 11, 0);
             if hr < 0 {
-                return Err(LauncherError { step: "ShowStartView", hr });
+                return Err(LauncherError {
+                    step: "ShowStartView",
+                    hr,
+                });
             }
             Ok(())
         }
@@ -178,7 +202,10 @@ impl Launcher {
             let f: FnDismiss = core::mem::transmute(vmethod(self.launcher, 4));
             let hr = f(self.launcher);
             if hr < 0 {
-                return Err(LauncherError { step: "Dismiss", hr });
+                return Err(LauncherError {
+                    step: "Dismiss",
+                    hr,
+                });
             }
             Ok(())
         }
@@ -194,7 +221,12 @@ fn monitor_object(shell: *mut c_void, hmonitor: isize) -> *mut c_void {
     unsafe {
         let query: FnQueryService = core::mem::transmute(vmethod(shell, 3));
         let mut monsvc: *mut c_void = core::ptr::null_mut();
-        if query(shell, &SID_IMMERSIVE_MONITOR_SERVICE, &IID_IMMERSIVE_MONITOR_SERVICE, &mut monsvc) < 0
+        if query(
+            shell,
+            &SID_IMMERSIVE_MONITOR_SERVICE,
+            &IID_IMMERSIVE_MONITOR_SERVICE,
+            &mut monsvc,
+        ) < 0
             || monsvc.is_null()
         {
             return core::ptr::null_mut();
@@ -255,7 +287,7 @@ pub fn open_protocol_uri(uri: &str) -> Result<(), LauncherError> {
 /// `ShellExecuteExW` on a registered protocol URI. Plain mask — no IDLIST invocation, no
 /// async games: protocol activation is a shell-internal handoff.
 fn open_protocol(uri: &str) -> Result<(), LauncherError> {
-    use crate::bindings::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    use crate::bindings::{SHELLEXECUTEINFOW, ShellExecuteExW};
     let wide: Vec<u16> = uri.encode_utf16().chain(core::iter::once(0)).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: core::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -275,7 +307,6 @@ fn open_protocol(uri: &str) -> Result<(), LauncherError> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,7 +317,11 @@ mod tests {
         // silent runtime failure, so pin them.
         assert_eq!(
             format!("{:?}", CLSID_IMMERSIVE_SHELL).to_uppercase(),
-            format!("{:?}", windows_core::GUID::from_u128(0xc2f03a33_21f5_47fa_b4bb_156362a2f239)).to_uppercase()
+            format!(
+                "{:?}",
+                windows_core::GUID::from_u128(0xc2f03a33_21f5_47fa_b4bb_156362a2f239)
+            )
+            .to_uppercase()
         );
         assert_ne!(SID_IMMERSIVE_LAUNCHER, IID_IMMERSIVE_LAUNCHER_10RS);
     }

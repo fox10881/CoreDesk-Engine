@@ -151,8 +151,8 @@ pub fn read_state(config_dir: &Path) -> Result<Option<HideState>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
-    let state: HideState = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let state: HideState =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))?;
     if state.version > STATE_VERSION {
         return Err(format!(
             "{}: version {} is newer than this build's {}",
@@ -240,7 +240,13 @@ pub fn is_windows_explorer(pid: u32) -> bool {
 fn window_class(hwnd: bindings::HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: buffer outlives the call; the API writes at most `len` chars.
-    let n = unsafe { bindings::GetClassNameW(hwnd, windows_core::PWSTR(buf.as_mut_ptr()), buf.len() as i32) };
+    let n = unsafe {
+        bindings::GetClassNameW(
+            hwnd,
+            windows_core::PWSTR(buf.as_mut_ptr()),
+            buf.len() as i32,
+        )
+    };
     if n <= 0 {
         return String::new();
     }
@@ -282,11 +288,13 @@ pub fn gather_facts(hwnd: usize) -> WindowFacts {
 /// Sends the async hide/show positioning command. Returns what the API returned — "asked",
 /// never "done"; confirm with [`gather_facts`]/`visible` polling.
 fn set_visible(hwnd: usize, visible: bool) -> bool {
-    let flags = if visible { SWP_SHOW_FLAGS } else { SWP_HIDE_FLAGS };
+    let flags = if visible {
+        SWP_SHOW_FLAGS
+    } else {
+        SWP_HIDE_FLAGS
+    };
     // SAFETY: plain FFI call; the async variant never waits on the foreign thread.
-    unsafe {
-        bindings::SetWindowPos(bindings::HWND(hwnd as _), None, 0, 0, 0, 0, flags).as_bool()
-    }
+    unsafe { bindings::SetWindowPos(bindings::HWND(hwnd as _), None, 0, 0, 0, 0, flags).as_bool() }
 }
 
 /// All current `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` top-level windows, in enumeration
@@ -297,11 +305,17 @@ pub fn collect_taskbars() -> Vec<(usize, WindowFacts)> {
         let wide = to_wide(class);
         // SAFETY: plain FFI calls; iteration restarts from the top for each class.
         unsafe {
-            let mut hwnd = bindings::FindWindowExW(None, None, PCWSTR(wide.as_ptr()), PCWSTR::null());
+            let mut hwnd =
+                bindings::FindWindowExW(None, None, PCWSTR(wide.as_ptr()), PCWSTR::null());
             while !hwnd.0.is_null() {
                 let facts = gather_facts(hwnd.0 as usize);
                 out.push((hwnd.0 as usize, facts));
-                hwnd = bindings::FindWindowExW(None, Some(hwnd), PCWSTR(wide.as_ptr()), PCWSTR::null());
+                hwnd = bindings::FindWindowExW(
+                    None,
+                    Some(hwnd),
+                    PCWSTR(wide.as_ptr()),
+                    PCWSTR::null(),
+                );
             }
         }
     }
@@ -372,7 +386,10 @@ impl HiddenTaskbars {
         for rec in &state.windows {
             set_visible(rec.hwnd, false);
         }
-        tracing::info!(count = state.windows.len(), "Explorer taskbar(s) hidden (native band)");
+        tracing::info!(
+            count = state.windows.len(),
+            "Explorer taskbar(s) hidden (native band)"
+        );
         Ok(Self {
             config_dir: config_dir.to_path_buf(),
             records: state.windows,
@@ -452,7 +469,10 @@ pub fn restore_records(records: &[HideRecord]) -> usize {
                 restored += 1;
             }
         } else if facts.gone {
-            tracing::info!(hwnd = rec.hwnd, "hidden taskbar window is gone (Explorer restarted) — nothing to restore");
+            tracing::info!(
+                hwnd = rec.hwnd,
+                "hidden taskbar window is gone (Explorer restarted) — nothing to restore"
+            );
         } else if !safe_to_show(rec, &facts) {
             tracing::warn!(
                 hwnd = rec.hwnd, class = %facts.class, owner = facts.owner_pid,
@@ -681,11 +701,15 @@ mod tests {
         let pid = child.id();
         let Some(state) = live_state(pid) else {
             let _ = child.kill();
+            let _ = child.wait();
             return; // cannot read the child at all — the test proves nothing on this box
         };
         assert!(!host_is_dead(&state), "the live child must read as alive");
         child.kill().expect("kill ping");
         let _ = child.wait();
-        assert!(host_is_dead(&state), "the killed child is dead even though the object lingers");
+        assert!(
+            host_is_dead(&state),
+            "the killed child is dead even though the object lingers"
+        );
     }
 }

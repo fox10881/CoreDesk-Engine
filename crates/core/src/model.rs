@@ -3800,7 +3800,12 @@ mod tests {
         };
         low.shown = 2;
         let layouts = [high, low];
-        assert_eq!(layout_for(&layouts, &[small.clone()]).unwrap().index, 1);
+        assert_eq!(
+            layout_for(&layouts, std::slice::from_ref(&small))
+                .unwrap()
+                .index,
+            1
+        );
         assert_eq!(
             layout_for_matching_mode(&layouts, &[small], false)
                 .unwrap()

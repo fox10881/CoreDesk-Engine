@@ -4,8 +4,8 @@
 #![windows_subsystem = "windows"]
 
 mod anchor;
-mod band;
 mod app;
+mod band;
 mod clock_host;
 mod commands;
 mod drag_guides;

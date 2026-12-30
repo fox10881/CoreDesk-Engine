@@ -662,43 +662,43 @@ mod tests {
         ("at", "script"),               // settings page script: fixed names
         ("behavior", "?behavior"),      // ShowDesktopBehavior enum
         ("class", "%class"),            // window class (under the cursor / above the desktop)
-        ("class", "%facts.class"),      // window class of a recorded/foreign taskbar — constant system strings
-        ("class", "%cls"),              // class of the window that ended a peek
-        ("command", "name"),            // `Command` variant name
-        ("effect", "?effect"),          // DropEffect enum
-        ("effect", "%effect"),          // EBM effect name — enum-validated upstream
-        ("effect", "cfg.effect"),       // EBM effect name — enum-validated upstream
-        ("family", "%f.family"),        // installed font family
-        ("generation", "?generation"),  // DesktopGeneration enum
-        ("generation", "generation"),   // GPU device generation (u64)
-        ("hotkey", "%c"),               // Hotkey: modifier and key names ("Ctrl+Alt+Space")
-        ("hotkey", "%h"),               // Hotkey
+        ("class", "%facts.class"), // window class of a recorded/foreign taskbar — constant system strings
+        ("class", "%cls"),         // class of the window that ended a peek
+        ("command", "name"),       // `Command` variant name
+        ("effect", "?effect"),     // DropEffect enum
+        ("effect", "%effect"),     // EBM effect name — enum-validated upstream
+        ("effect", "cfg.effect"),  // EBM effect name — enum-validated upstream
+        ("family", "%f.family"),   // installed font family
+        ("generation", "?generation"), // DesktopGeneration enum
+        ("generation", "generation"), // GPU device generation (u64)
+        ("hotkey", "%c"),          // Hotkey: modifier and key names ("Ctrl+Alt+Space")
+        ("hotkey", "%h"),          // Hotkey
         ("language", "language.tag()"), // BCP 47 tag of a Language variant
-        ("location", "%location"),      // panic `file:line`
-        ("memory", "%m.summary()"),     // MemoryStats::summary: numbers only
-        ("method", "method"),           // IPC method name
-        ("mode", "?mode"),              // ThemeMode enum
-        ("new", "?resolved"),           // Option<IconHost>: HWNDs + kind enum
-        ("old", "?self.host"),          // Option<IconHost>
+        ("location", "%location"), // panic `file:line`
+        ("memory", "%m.summary()"), // MemoryStats::summary: numbers only
+        ("method", "method"),      // IPC method name
+        ("mode", "?mode"),         // ThemeMode enum
+        ("new", "?resolved"),      // Option<IconHost>: HWNDs + kind enum
+        ("old", "?self.host"),     // Option<IconHost>
         ("outcome", "?effect.as_ref().map(|r|(r.dropped,r.effect))"), // (bool, DropEffect)
-        ("payload", "payload"),         // panic payload when `&'static str`
+        ("payload", "payload"),    // panic payload when `&'static str`
         ("position", "?snapshot.position"), // WallpaperPosition enum
-        ("prop", "prop"),               // fence property key from our settings page
-        ("queue", "stack.queue_path"),  // composition queue kind, static
-        ("reason", "reason"),           // `&'static str` reasons (reanchor / sync)
-        ("report", "?report"),          // SyncReport: counts
+        ("prop", "prop"),          // fence property key from our settings page
+        ("queue", "stack.queue_path"), // composition queue kind, static
+        ("reason", "reason"),      // `&'static str` reasons (reanchor / sync)
+        ("report", "?report"),     // SyncReport: counts
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
-        ("style", "?style"),            // backdrop style enum
-        ("style", "%fe.style"),         // File Explorer theme catalog id (fixed set)
-        ("style", "s"),                 // widget design file-catalog id — same class as %fe.style
-        ("style_id", "style_id"),       // widget design file id — user-visible in the dropdown
-        ("id", "%id"),                  // File Explorer theme catalog id (fixed set)
-        ("hwnd", "hwnd.0 as usize"),    // window handle (not user data)
-        ("ok", "ok"),                   // delivery success bool
-        ("residents", "hwnds.len()"),   // resident count
-        ("booting", "booting"),         // booting count
-        ("verb", "verb"),               // shell verb (canonical name)
+        ("style", "?style"),       // backdrop style enum
+        ("style", "%fe.style"),    // File Explorer theme catalog id (fixed set)
+        ("style", "s"),            // widget design file-catalog id — same class as %fe.style
+        ("style_id", "style_id"),  // widget design file id — user-visible in the dropdown
+        ("id", "%id"),             // File Explorer theme catalog id (fixed set)
+        ("hwnd", "hwnd.0 as usize"), // window handle (not user data)
+        ("ok", "ok"),              // delivery success bool
+        ("residents", "hwnds.len()"), // resident count
+        ("booting", "booting"),    // booting count
+        ("verb", "verb"),          // shell verb (canonical name)
         ("verb", "%verb"),
         ("verb", "verb.unwrap_or(\"<default>\")"), // verb or the literal "<default>"
         ("wanted", "%h"),                          // Hotkey

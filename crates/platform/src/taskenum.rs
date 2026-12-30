@@ -11,7 +11,6 @@ use std::path::PathBuf;
 
 windows_core::link!("kernel32.dll" "system" fn QueryFullProcessImageNameW(hprocess: HANDLE, dwflags: u32, lpexename: windows_core::PWSTR, lpdwsize: *mut u32) -> windows_core::BOOL);
 
-
 /// One window that earns a taskbar button.
 #[derive(Clone, Debug)]
 pub struct TaskWindow {
@@ -48,7 +47,13 @@ const EXCLUDED_CLASSES: [&str; 7] = [
 fn class_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: the buffer is valid for writes of its length.
-    let n = unsafe { GetClassNameW(hwnd, windows_core::PWSTR(buf.as_mut_ptr()), buf.len() as i32) };
+    let n = unsafe {
+        GetClassNameW(
+            hwnd,
+            windows_core::PWSTR(buf.as_mut_ptr()),
+            buf.len() as i32,
+        )
+    };
     if n <= 0 {
         return String::new();
     }
@@ -58,7 +63,13 @@ fn class_of(hwnd: HWND) -> String {
 fn title_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: the buffer is valid for writes of its length.
-    let n = unsafe { GetWindowTextW(hwnd, windows_core::PWSTR(buf.as_mut_ptr()), buf.len() as i32) };
+    let n = unsafe {
+        GetWindowTextW(
+            hwnd,
+            windows_core::PWSTR(buf.as_mut_ptr()),
+            buf.len() as i32,
+        )
+    };
     if n <= 0 {
         return String::new();
     }
@@ -81,7 +92,9 @@ fn exe_of(hwnd: HWND) -> (Option<PathBuf>, String) {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the buffer is valid for `len` wide chars.
-    let ok = unsafe { QueryFullProcessImageNameW(proc, 0, windows_core::PWSTR(buf.as_mut_ptr()), &mut len) };
+    let ok = unsafe {
+        QueryFullProcessImageNameW(proc, 0, windows_core::PWSTR(buf.as_mut_ptr()), &mut len)
+    };
     let _ = unsafe { CloseHandle(proc) };
     if !ok.as_bool() || len == 0 {
         return (None, String::new());
@@ -132,7 +145,10 @@ pub fn task_windows() -> Vec<TaskWindow> {
     }
     // SAFETY: the vector outlives the synchronous enumeration.
     unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut out as *mut Vec<TaskWindow> as isize));
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut out as *mut Vec<TaskWindow> as isize),
+        );
     }
     out
 }

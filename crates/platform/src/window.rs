@@ -521,7 +521,6 @@ pub fn key_tap(key: u8, mods: &[u8]) {
     }
 }
 
-
 /// Is the primary mouse button physically down ([`key_down_async`] sees physical buttons)?
 pub fn primary_button_down_async() -> bool {
     let vk = if crate::rawinput::buttons_swapped() {

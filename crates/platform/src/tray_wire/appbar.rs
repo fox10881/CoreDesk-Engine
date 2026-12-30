@@ -168,16 +168,30 @@ impl AppBarRequest {
     /// as Vista.
     pub fn parse(b: &[u8]) -> Result<AppBarRequest, WireError> {
         if b.len() < VISTA_MIN_LEN {
-            return Err(WireError::Truncated { what: "appbar message", need: VISTA_MIN_LEN, have: b.len() });
+            return Err(WireError::Truncated {
+                what: "appbar message",
+                need: VISTA_MIN_LEN,
+                have: b.len(),
+            });
         }
         // after the length check every read below is inside the block; `?`-free reads return a default only if that were false
         let rd = |o: usize| u32_at(b, o).unwrap_or(0);
         let ri = |o: usize| i32_at(b, o).unwrap_or(0);
         let message = AbMessage::from_u32(rd(0x28));
         let (layout, shared_memory, source_pid, used) = if b.len() >= V3_LEN {
-            (AppBarLayout::V3, i64_at(b, 0x30).unwrap_or(0), rd(0x38), V3_LEN)
+            (
+                AppBarLayout::V3,
+                i64_at(b, 0x30).unwrap_or(0),
+                rd(0x38),
+                V3_LEN,
+            )
         } else {
-            (AppBarLayout::Vista, sign_extend_handle(rd(0x2C)) as i64, rd(0x30), b.len().min(VISTA_LEN))
+            (
+                AppBarLayout::Vista,
+                sign_extend_handle(rd(0x2C)) as i64,
+                rd(0x30),
+                b.len().min(VISTA_LEN),
+            )
         };
         Ok(AppBarRequest {
             layout,
@@ -185,7 +199,12 @@ impl AppBarRequest {
             hwnd: rd(4),
             callback_message: rd(8),
             edge: rd(0x0C),
-            rect: Rect { left: ri(0x10), top: ri(0x14), right: ri(0x18), bottom: ri(0x1C) },
+            rect: Rect {
+                left: ri(0x10),
+                top: ri(0x14),
+                right: ri(0x18),
+                bottom: ri(0x1C),
+            },
             lparam: i64_at(b, 0x20).unwrap_or(0),
             message,
             shared_memory,
@@ -246,7 +265,15 @@ pub fn reply(abd: &[u8]) -> Option<(u32, Rect)> {
     if abd.len() < ABD_LEN {
         return None;
     }
-    Some((u32_at(abd, 0x0C)?, Rect { left: i32_at(abd, 0x10)?, top: i32_at(abd, 0x14)?, right: i32_at(abd, 0x18)?, bottom: i32_at(abd, 0x1C)? }))
+    Some((
+        u32_at(abd, 0x0C)?,
+        Rect {
+            left: i32_at(abd, 0x10)?,
+            top: i32_at(abd, 0x14)?,
+            right: i32_at(abd, 0x18)?,
+            bottom: i32_at(abd, 0x1C)?,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -288,67 +315,67 @@ pub(crate) mod tests_support {
 
 #[cfg(test)]
 mod tests {
-        // Test-only shim: the upstream cross-checks ran against the `windows`
-        // crate; the port carries the stable SDK ABI values inline instead.
-        #[allow(dead_code, non_snake_case, non_upper_case_globals)]
-        mod sh {
-            pub const NIF_MESSAGE: u32 = 0x1;
-            pub const NIF_ICON: u32 = 0x2;
-            pub const NIF_TIP: u32 = 0x4;
-            pub const NIF_STATE: u32 = 0x8;
-            pub const NIF_INFO: u32 = 0x10;
-            pub const NIF_GUID: u32 = 0x20;
-            pub const NIF_REALTIME: u32 = 0x40;
-            pub const NIF_SHOWTIP: u32 = 0x80;
-            pub const NIIF_INFO: u32 = 0x1;
-            pub const NIIF_WARNING: u32 = 0x2;
-            pub const NIIF_ERROR: u32 = 0x3;
-            pub const NIIF_USER: u32 = 0x4;
-            pub const NIIF_ICON_MASK: u32 = 0xF;
-            pub const NIIF_NOSOUND: u32 = 0x10;
-            pub const NIIF_LARGE_ICON: u32 = 0x20;
-            pub const NIIF_RESPECT_QUIET_TIME: u32 = 0x80;
-            pub const NIM_ADD: u32 = 0;
-            pub const NIM_MODIFY: u32 = 1;
-            pub const NIM_DELETE: u32 = 2;
-            pub const NIM_SETFOCUS: u32 = 3;
-            pub const NIM_SETVERSION: u32 = 4;
-            pub const NIN_SELECT: u32 = 0x400;
-            pub const NINF_KEY: u32 = 1;
-            pub const NIN_BALLOONSHOW: u32 = 0x402;
-            pub const NIN_BALLOONTIMEOUT: u32 = 0x404;
-            pub const NIN_BALLOONHIDE: u32 = 0x403;
-            pub const NIN_BALLOONUSERCLICK: u32 = 0x405;
-            pub const NIN_POPUPOPEN: u32 = 0x406;
-            pub const NIN_POPUPCLOSE: u32 = 0x407;
-            pub const NIS_HIDDEN: u32 = 1;
-            pub const NIS_SHAREDICON: u32 = 2;
-            pub const ABM_NEW: u32 = 0;
-            pub const ABM_REMOVE: u32 = 1;
-            pub const ABM_QUERYPOS: u32 = 2;
-            pub const ABM_SETPOS: u32 = 3;
-            pub const ABM_GETSTATE: u32 = 4;
-            pub const ABM_GETTASKBARPOS: u32 = 5;
-            pub const ABM_ACTIVATE: u32 = 6;
-            pub const ABM_GETAUTOHIDEBAR: u32 = 7;
-            pub const ABM_SETAUTOHIDEBAR: u32 = 8;
-            pub const ABM_WINDOWPOSCHANGED: u32 = 9;
-            pub const ABM_SETSTATE: u32 = 10;
-        }
-        #[allow(dead_code, non_snake_case, non_upper_case_globals)]
-        mod wm {
-            pub const WM_MOUSEMOVE: u32 = 0x200;
-            pub const WM_MOUSEFIRST: u32 = 0x200;
-            pub const WM_LBUTTONDOWN: u32 = 0x201;
-            pub const WM_LBUTTONUP: u32 = 0x202;
-            pub const WM_LBUTTONDBLCLK: u32 = 0x203;
-            pub const WM_RBUTTONDOWN: u32 = 0x204;
-            pub const WM_RBUTTONUP: u32 = 0x205;
-            pub const WM_MBUTTONDOWN: u32 = 0x207;
-            pub const WM_MBUTTONUP: u32 = 0x208;
-            pub const WM_CONTEXTMENU: u32 = 0x7B;
-            pub const WM_USER: u32 = 0x400;
-        }
+    // Test-only shim: the upstream cross-checks ran against the `windows`
+    // crate; the port carries the stable SDK ABI values inline instead.
+    #[allow(dead_code, non_snake_case, non_upper_case_globals)]
+    mod sh {
+        pub const NIF_MESSAGE: u32 = 0x1;
+        pub const NIF_ICON: u32 = 0x2;
+        pub const NIF_TIP: u32 = 0x4;
+        pub const NIF_STATE: u32 = 0x8;
+        pub const NIF_INFO: u32 = 0x10;
+        pub const NIF_GUID: u32 = 0x20;
+        pub const NIF_REALTIME: u32 = 0x40;
+        pub const NIF_SHOWTIP: u32 = 0x80;
+        pub const NIIF_INFO: u32 = 0x1;
+        pub const NIIF_WARNING: u32 = 0x2;
+        pub const NIIF_ERROR: u32 = 0x3;
+        pub const NIIF_USER: u32 = 0x4;
+        pub const NIIF_ICON_MASK: u32 = 0xF;
+        pub const NIIF_NOSOUND: u32 = 0x10;
+        pub const NIIF_LARGE_ICON: u32 = 0x20;
+        pub const NIIF_RESPECT_QUIET_TIME: u32 = 0x80;
+        pub const NIM_ADD: u32 = 0;
+        pub const NIM_MODIFY: u32 = 1;
+        pub const NIM_DELETE: u32 = 2;
+        pub const NIM_SETFOCUS: u32 = 3;
+        pub const NIM_SETVERSION: u32 = 4;
+        pub const NIN_SELECT: u32 = 0x400;
+        pub const NINF_KEY: u32 = 1;
+        pub const NIN_BALLOONSHOW: u32 = 0x402;
+        pub const NIN_BALLOONTIMEOUT: u32 = 0x404;
+        pub const NIN_BALLOONHIDE: u32 = 0x403;
+        pub const NIN_BALLOONUSERCLICK: u32 = 0x405;
+        pub const NIN_POPUPOPEN: u32 = 0x406;
+        pub const NIN_POPUPCLOSE: u32 = 0x407;
+        pub const NIS_HIDDEN: u32 = 1;
+        pub const NIS_SHAREDICON: u32 = 2;
+        pub const ABM_NEW: u32 = 0;
+        pub const ABM_REMOVE: u32 = 1;
+        pub const ABM_QUERYPOS: u32 = 2;
+        pub const ABM_SETPOS: u32 = 3;
+        pub const ABM_GETSTATE: u32 = 4;
+        pub const ABM_GETTASKBARPOS: u32 = 5;
+        pub const ABM_ACTIVATE: u32 = 6;
+        pub const ABM_GETAUTOHIDEBAR: u32 = 7;
+        pub const ABM_SETAUTOHIDEBAR: u32 = 8;
+        pub const ABM_WINDOWPOSCHANGED: u32 = 9;
+        pub const ABM_SETSTATE: u32 = 10;
+    }
+    #[allow(dead_code, non_snake_case, non_upper_case_globals)]
+    mod wm {
+        pub const WM_MOUSEMOVE: u32 = 0x200;
+        pub const WM_MOUSEFIRST: u32 = 0x200;
+        pub const WM_LBUTTONDOWN: u32 = 0x201;
+        pub const WM_LBUTTONUP: u32 = 0x202;
+        pub const WM_LBUTTONDBLCLK: u32 = 0x203;
+        pub const WM_RBUTTONDOWN: u32 = 0x204;
+        pub const WM_RBUTTONUP: u32 = 0x205;
+        pub const WM_MBUTTONDOWN: u32 = 0x207;
+        pub const WM_MBUTTONUP: u32 = 0x208;
+        pub const WM_CONTEXTMENU: u32 = 0x7B;
+        pub const WM_USER: u32 = 0x400;
+    }
     use super::tests_support::*;
     use super::*;
 
@@ -384,7 +411,15 @@ mod tests {
         assert_eq!(r.hwnd_handle(), 0x0001_0DEF);
         assert_eq!(r.callback_message, 0x8100);
         assert_eq!(r.edge_kind(), AbEdge::Bottom);
-        assert_eq!(r.rect, Rect { left: -1920, top: 1392, right: 0, bottom: 1440 });
+        assert_eq!(
+            r.rect,
+            Rect {
+                left: -1920,
+                top: 1392,
+                right: 0,
+                bottom: 1440
+            }
+        );
         assert_eq!(r.lparam, 0x1_0000_0001);
         assert_eq!(r.message, AbMessage::SetPos);
         assert_eq!(r.shared_memory, 0x1234_5678_9ABC);
@@ -441,7 +476,10 @@ mod tests {
         a[0x2C..0x30].fill(0);
         b[0x2C..0x30].fill(0xFF);
         b[0x3C..0x40].fill(0xEE);
-        assert_eq!(AppBarRequest::parse(&a).unwrap(), AppBarRequest::parse(&b).unwrap());
+        assert_eq!(
+            AppBarRequest::parse(&a).unwrap(),
+            AppBarRequest::parse(&b).unwrap()
+        );
     }
 
     #[test]
@@ -484,28 +522,63 @@ mod tests {
     /// A request as shell32 really sent it on Windows 11 build 26300 (the spy's log of 2026-12-04, message 162): the dock's band on a
     /// second monitor asking for the bottom edge, while a spy of process 7540 was the first tray window.
     const SEEN: [u8; 0x40] = [
-        0x28, 0x00, 0x00, 0x00, 0x84, 0x04, 0x59, 0x00, 0x01, 0x80, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
-        0x00, 0x0a, 0x00, 0x00, 0x96, 0xfd, 0xff, 0xff, 0xa0, 0x0f, 0x00, 0x00, 0x96, 0x07, 0x00, 0x00, //
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
-        0xda, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x28, 0x00, 0x00, 0x00, 0x84, 0x04, 0x59, 0x00, 0x01, 0x80, 0x00, 0x00, 0x03, 0x00, 0x00,
+        0x00, //
+        0x00, 0x0a, 0x00, 0x00, 0x96, 0xfd, 0xff, 0xff, 0xa0, 0x0f, 0x00, 0x00, 0x96, 0x07, 0x00,
+        0x00, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, //
+        0xda, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
     ];
 
     #[test]
     fn a_request_seen_on_windows_11_reads_as_v3_and_is_built_again_byte_for_byte() {
         let r = AppBarRequest::parse(&SEEN).unwrap();
         assert_eq!(r.layout, AppBarLayout::V3);
-        assert_eq!((r.abd_cb_size, r.hwnd, r.callback_message, r.edge), (0x28, 0x0059_0484, 0x8001, 3));
-        assert_eq!(r.rect, Rect { left: 2560, top: -618, right: 4000, bottom: 1942 });
-        assert_eq!((r.message, r.shared_memory, r.source_pid), (AbMessage::QueryPos, 0xc0da, 7540));
-        assert_eq!(r.encode(), SEEN, "what the dock sends itself is what shell32 sends");
+        assert_eq!(
+            (r.abd_cb_size, r.hwnd, r.callback_message, r.edge),
+            (0x28, 0x0059_0484, 0x8001, 3)
+        );
+        assert_eq!(
+            r.rect,
+            Rect {
+                left: 2560,
+                top: -618,
+                right: 4000,
+                bottom: 1942
+            }
+        );
+        assert_eq!(
+            (r.message, r.shared_memory, r.source_pid),
+            (AbMessage::QueryPos, 0xc0da, 7540)
+        );
+        assert_eq!(
+            r.encode(),
+            SEEN,
+            "what the dock sends itself is what shell32 sends"
+        );
     }
 
     #[test]
     fn the_answer_is_the_edge_and_the_rectangle_of_the_shared_block() {
         // (the taskbar's answer to a position query on this PC: the bottom edge, the taskbar's strip)
         let mut abd = SEEN[..ABD_LEN].to_vec();
-        abd[0x10..0x20].copy_from_slice(&[0, 0, 0, 0, 0x70, 0x05, 0, 0, 0x00, 0x0a, 0, 0, 0xa0, 0x05, 0, 0]);
-        assert_eq!(reply(&abd), Some((3, Rect { left: 0, top: 1392, right: 2560, bottom: 1440 })));
+        abd[0x10..0x20].copy_from_slice(&[
+            0, 0, 0, 0, 0x70, 0x05, 0, 0, 0x00, 0x0a, 0, 0, 0xa0, 0x05, 0, 0,
+        ]);
+        assert_eq!(
+            reply(&abd),
+            Some((
+                3,
+                Rect {
+                    left: 0,
+                    top: 1392,
+                    right: 2560,
+                    bottom: 1440
+                }
+            ))
+        );
         assert_eq!(reply(&abd[..ABD_LEN - 1]), None);
     }
 }

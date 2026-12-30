@@ -70,7 +70,13 @@ struct BitmapCore {
 fn bitmap_size(bmp: HBITMAP) -> Option<(u32, u32)> {
     let mut bm = BitmapCore::default();
     // SAFETY: plain FFI query into a sized struct — reading the first fields only.
-    let got = unsafe { GetObjectW(bmp, core::mem::size_of::<BitmapCore>() as i32, &mut bm as *mut BitmapCore as *mut core::ffi::c_void) };
+    let got = unsafe {
+        GetObjectW(
+            bmp,
+            core::mem::size_of::<BitmapCore>() as i32,
+            &mut bm as *mut BitmapCore as *mut core::ffi::c_void,
+        )
+    };
     if got == 0 || bm.width <= 0 || bm.height == 0 {
         return None;
     }
@@ -117,7 +123,7 @@ fn read_dib32(bmp: HBITMAP, w: u32, h: u32) -> Option<Vec<u8>> {
             0,
         )
     };
-    unsafe { DeleteDC(dc) };
+    let _ = unsafe { DeleteDC(dc) };
     if lines == 0 {
         return None;
     }
@@ -133,9 +139,9 @@ fn from_color_and_mask(color: &[u8], mask: Option<&[u8]>, w: u32, h: u32) -> Opt
         return None;
     }
     let mut out = color.to_vec();
-    let has_alpha = color.chunks_exact(4).any(|p| p[3] != 0);
+    let has_alpha = color.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     if !has_alpha {
-        for (i, p) in out.chunks_exact_mut(4).enumerate() {
+        for (i, p) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let opaque = mask.is_none_or(|m| m[i * 4] == 0);
             p[3] = if opaque { 255 } else { 0 };
         }
@@ -161,9 +167,9 @@ pub fn decode_hicon(hicon: isize) -> Option<IconPixels> {
     struct Guard(HBITMAP);
     impl Drop for Guard {
         fn drop(&mut self) {
-            if !self.0 .0.is_null() {
+            if !self.0.0.is_null() {
                 // SAFETY: owned by us per GetIconInfo's contract.
-                unsafe { DeleteObject(self.0) };
+                let _ = unsafe { DeleteObject(self.0) };
             }
         }
     }

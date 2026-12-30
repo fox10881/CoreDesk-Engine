@@ -804,11 +804,16 @@ fn nv12_thumbnail(planes: &[u8], pitch: usize, w: usize, h: usize) -> Option<Vec
         THUMB_H as i32,
     );
     let mut thumb = vec![0; THUMB_W * THUMB_H * 4];
-    for (dy, row) in thumb.chunks_exact_mut(THUMB_W * 4).enumerate() {
+    for (dy, row) in thumb
+        .as_chunks_mut::<{ THUMB_W * 4 }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let y = top as usize + dy * ch as usize / THUMB_H;
         let ys = &luma[y * pitch..][..w];
         let uv = &chroma[(y / 2) * pitch..][..w];
-        for (dx, px) in row.chunks_exact_mut(4).enumerate() {
+        for (dx, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = left as usize + dx * cw as usize / THUMB_W;
             let pair = x & !1;
             px.copy_from_slice(&yuv_to_bgra(ys[x], uv[pair], uv[pair + 1]));

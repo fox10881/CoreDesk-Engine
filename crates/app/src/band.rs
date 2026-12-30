@@ -148,7 +148,10 @@ struct Core {
     /// The mirrored tray icons, newest snapshot.
     tray_icons: Vec<coredesk_platform::trayhost::TrayIcon>,
     /// Decoded tray pixels by icon key — re-decoded when the handle changes.
-    tray_pix: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, (isize, Option<coredesk_render::Image>)>,
+    tray_pix: std::collections::HashMap<
+        coredesk_platform::trayhost::TrayKey,
+        (isize, Option<coredesk_render::Image>),
+    >,
     /// Uploaded tray bitmaps — invalidated with the device.
     tray_bmps: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, Bitmap>,
     /// The status cluster's newest poll.
@@ -212,14 +215,22 @@ impl BandHost {
     /// fallback logo, never block the bar. The caller must arm the crash
     /// watchdog *before* calling — a hidden taskbar without a guardian is the
     /// one ordering the design forbids (docs/NATIVE_TASKBAR.md §3.1).
-    pub fn open(&self, style: BandStyle, image_path: Option<PathBuf>, config_dir: PathBuf) -> Result<()> {
+    pub fn open(
+        &self,
+        style: BandStyle,
+        image_path: Option<PathBuf>,
+        config_dir: PathBuf,
+    ) -> Result<()> {
         self.close();
         {
             let mut c = self.core.borrow_mut();
             c.config_dir = config_dir;
             c.style = style;
             c.start_path = image_path;
-            c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+            c.start_img = c
+                .start_path
+                .as_ref()
+                .and_then(|p| decode_start_image(p, c.dpi));
             c.start_bmp = None;
             c.fmt = None;
             c.hover = None;
@@ -370,7 +381,10 @@ impl BandHost {
             c.dpi = window::dpi_of(hwnd);
             // The pre-window decode ran at the default 96 — redo it at the
             // strip's real scale so the glyph is crisp on high-DPI bars.
-            c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+            c.start_img = c
+                .start_path
+                .as_ref()
+                .and_then(|p| decode_start_image(p, c.dpi));
             c._target = Some(target);
             c.root = Some(root);
             c.panel = Some(panel);
@@ -429,7 +443,10 @@ impl BandHost {
         let mut c = self.core.borrow_mut();
         c.style = style;
         c.start_path = image_path;
-        c.start_img = c.start_path.as_ref().and_then(|p| decode_start_image(p, c.dpi));
+        c.start_img = c
+            .start_path
+            .as_ref()
+            .and_then(|p| decode_start_image(p, c.dpi));
         c.start_bmp = None;
         c.fmt = None;
         c.reposition();
@@ -487,7 +504,12 @@ fn band_rect(dpi: u32) -> Option<(i32, i32, i32, i32)> {
         if bar.bottom - bar.top > bar.right - bar.left {
             return None;
         }
-        return Some((bar.left, bar.top, bar.right - bar.left, bar.bottom - bar.top));
+        return Some((
+            bar.left,
+            bar.top,
+            bar.right - bar.left,
+            bar.bottom - bar.top,
+        ));
     }
     let mons = monitors::enumerate();
     let primary = mons.iter().find(|m| m.primary).or(mons.first())?;
@@ -522,8 +544,8 @@ fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_rende
 /// rule — menus pop where the pointer is), the version-aware packing is the
 /// ported wire logic.
 fn deliver_tray(icon: &coredesk_platform::trayhost::TrayIcon, right: bool) {
-    use coredesk_platform::tray_wire::click::HostEvent;
     use coredesk_platform::tray_wire::Point;
+    use coredesk_platform::tray_wire::click::HostEvent;
     let cur = window::cursor_pos();
     let pt = Point { x: cur.x, y: cur.y };
     let ev = if right {
@@ -563,11 +585,7 @@ fn focus_task(hwnd: HWND, minimized: bool, title: &str) {
 /// dead, custom hotkeys fine, shell chords dead). Keystroke synthesis
 /// survives only as a last-resort fallback that fails silently and
 /// harmlessly.
-fn activate(
-    region: Option<Region>,
-    hwnd: HWND,
-    task: Option<(HWND, bool, String)>,
-) {
+fn activate(region: Option<Region>, hwnd: HWND, task: Option<(HWND, bool, String)>) {
     if let (Some(Region::Task(_)), Some((tw, minimized, title))) = (region, task) {
         focus_task(tw, minimized, &title);
         return;
@@ -590,7 +608,9 @@ fn activate(
         }
         Some(Region::Clock) => {
             match coredesk_platform::shell_launcher::toggle_notification_center() {
-                Ok(()) => tracing::info!("band: clock clicked — notification center toggled via ms-actioncenter"),
+                Ok(()) => tracing::info!(
+                    "band: clock clicked — notification center toggled via ms-actioncenter"
+                ),
                 Err(e) => {
                     tracing::warn!(error = %e, "band: ms-actioncenter failed — falling back to Win+N injection");
                     window::key_tap(VK_N, &[VK_LWIN]);
@@ -606,16 +626,15 @@ fn activate(
                 StatusKind::Battery => "batterysaver",
             };
             match coredesk_platform::status::open_settings_page(page) {
-                Ok(()) => tracing::info!(page, "band: status cluster clicked — settings page opened"),
+                Ok(()) => {
+                    tracing::info!(page, "band: status cluster clicked — settings page opened")
+                }
                 Err(e) => tracing::warn!(error = %e, page, "band: status settings page failed"),
             }
         }
         _ => {}
     }
 }
-
-
-
 
 impl Core {
     fn scale(&self) -> f32 {
@@ -651,7 +670,12 @@ impl Core {
         let cluster: Vec<(StatusKind, f32)> = kinds
             .iter()
             .enumerate()
-            .map(|(i, k)| (*k, cluster_x0 + i as f32 * (STATUS_ICON_DIP + STATUS_GAP_DIP)))
+            .map(|(i, k)| {
+                (
+                    *k,
+                    cluster_x0 + i as f32 * (STATUS_ICON_DIP + STATUS_GAP_DIP),
+                )
+            })
             .collect();
         let tray_right = cluster_x0 - TRAY_CLUSTER_PAD_DIP;
         let visible: Vec<usize> = self
@@ -665,7 +689,12 @@ impl Core {
         let tray: Vec<(usize, f32)> = visible
             .iter()
             .enumerate()
-            .map(|(slot, idx)| (*idx, tray_right - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP)))
+            .map(|(slot, idx)| {
+                (
+                    *idx,
+                    tray_right - strip + slot as f32 * (TRAY_ICON_DIP + TRAY_GAP_DIP),
+                )
+            })
             .collect();
         (tray, cluster, clock_w)
     }
@@ -792,7 +821,17 @@ impl Core {
             // Start button: hover/press overlay, then the themed image or the
             // fallback logo, centred in its box.
             let (start_w, clock_w) = (style.start_width, CLOCK_WIDTH_DIP);
-            paint_button_chrome(s, 0.0, 0.0, start_w, h, &style, hover, pressed, Region::Start);
+            paint_button_chrome(
+                s,
+                0.0,
+                0.0,
+                start_w,
+                h,
+                &style,
+                hover,
+                pressed,
+                Region::Start,
+            );
             if let Some(img) = img.as_ref().filter(|i| !i.bgra.is_empty()) {
                 if bmp_slot.is_none() {
                     bmp_slot = s.create_bitmap(&img.bgra, img.width, img.height).ok();
@@ -814,7 +853,8 @@ impl Core {
             }
             // Task buttons: chrome, active underline, icon, truncated title.
             for (i, t) in tasks.iter().enumerate() {
-                let bx = style.start_width + TASK_BTN_GAP_DIP
+                let bx = style.start_width
+                    + TASK_BTN_GAP_DIP
                     + i as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP);
                 if bx + TASK_BTN_WIDTH_DIP > w - clock_w {
                     break;
@@ -841,7 +881,12 @@ impl Core {
                         1.0,
                     )) {
                         s.fill_rect(
-                            &Rect::from_xywh(bx + (TASK_BTN_WIDTH_DIP - aw) / 2.0, h - 3.0, aw, 2.0),
+                            &Rect::from_xywh(
+                                bx + (TASK_BTN_WIDTH_DIP - aw) / 2.0,
+                                h - 3.0,
+                                aw,
+                                2.0,
+                            ),
                             &ab,
                         );
                     }
@@ -988,7 +1033,8 @@ impl Core {
     fn refresh_tasks(&mut self) {
         let live = coredesk_platform::taskenum::task_windows();
         self.foreground = window::foreground();
-        let mut ordered: Vec<coredesk_platform::taskenum::TaskWindow> = Vec::with_capacity(live.len());
+        let mut ordered: Vec<coredesk_platform::taskenum::TaskWindow> =
+            Vec::with_capacity(live.len());
         for old in self.tasks.iter() {
             if let Some(new) = live.iter().find(|t| t.hwnd == old.hwnd) {
                 ordered.push(new.clone());
@@ -1069,10 +1115,12 @@ impl Core {
             } else {
                 tracing::info!(tip = %icon.tip, hicon = icon.hicon, "band: tray icon decoded");
             }
-            self.tray_pix.insert(icon.key.clone(), (icon.hicon, decoded));
+            self.tray_pix
+                .insert(icon.key.clone(), (icon.hicon, decoded));
         }
         // drop decodes of icons that left
-        let live: std::collections::HashSet<_> = self.tray_icons.iter().map(|i| i.key.clone()).collect();
+        let live: std::collections::HashSet<_> =
+            self.tray_icons.iter().map(|i| i.key.clone()).collect();
         self.tray_pix.retain(|k, _| live.contains(k));
         self.tray_bmps.retain(|k, _| live.contains(k));
     }
@@ -1212,11 +1260,9 @@ fn paint_bar(s: &coredesk_render::DrawingSession<'_>, w: f32, h: f32, style: &Ba
                     )
                 })
                 .collect();
-            if let Ok(b) = s.create_linear_gradient(
-                Vector2::new(0.0, 0.0),
-                Vector2::new(0.0, h),
-                &gs,
-            ) {
+            if let Ok(b) =
+                s.create_linear_gradient(Vector2::new(0.0, 0.0), Vector2::new(0.0, h), &gs)
+            {
                 s.fill_rect(&Rect::from_xywh(0.0, 0.0, w, h), &b);
             }
         }
@@ -1258,7 +1304,12 @@ fn paint_button_chrome(
         return;
     };
     let inset = 4.0f32;
-    let rect = Rect::from_xywh(x + inset, y + inset, (w - inset * 2.0).max(1.0), (h - inset * 2.0).max(1.0));
+    let rect = Rect::from_xywh(
+        x + inset,
+        y + inset,
+        (w - inset * 2.0).max(1.0),
+        (h - inset * 2.0).max(1.0),
+    );
     if let Ok(b) = s.create_solid_brush(ColorF::new(
         style.overlay[0] as f32 / 255.0,
         style.overlay[1] as f32 / 255.0,
@@ -1271,7 +1322,12 @@ fn paint_button_chrome(
 
 /// The fallback start glyph: the four-pane logo in the style's accent, drawn
 /// when the theme ships no image — simple geometry, scales cleanly.
-fn paint_fallback_logo(s: &coredesk_render::DrawingSession<'_>, start_w: f32, h: f32, style: &BandStyle) {
+fn paint_fallback_logo(
+    s: &coredesk_render::DrawingSession<'_>,
+    start_w: f32,
+    h: f32,
+    style: &BandStyle,
+) {
     let size = 18.0f32;
     let gap = 2.0f32;
     let cell = (size - gap) / 2.0;
@@ -1283,7 +1339,12 @@ fn paint_fallback_logo(s: &coredesk_render::DrawingSession<'_>, start_w: f32, h:
         style.accent[2] as f32 / 255.0,
         0.95,
     )) {
-        for (dx, dy) in [(0.0, 0.0), (cell + gap, 0.0), (0.0, cell + gap), (cell + gap, cell + gap)] {
+        for (dx, dy) in [
+            (0.0, 0.0),
+            (cell + gap, 0.0),
+            (0.0, cell + gap),
+            (cell + gap, cell + gap),
+        ] {
             s.fill_rect(&Rect::from_xywh(x0 + dx, y0 + dy, cell, cell), &b);
         }
     }
@@ -1324,4 +1385,3 @@ fn paint_clock(
     y += time_h + 1.0;
     s.draw_text(&date, dfmt, &Rect::new(left, y, right, y + date_h), &brush);
 }
-

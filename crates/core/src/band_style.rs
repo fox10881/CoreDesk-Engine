@@ -134,7 +134,11 @@ pub fn parse_material(value: &str) -> Material {
             });
         let blur = attr(v, "BlurAmount")
             .and_then(|b| b.parse::<u32>().ok())
-            .unwrap_or(if v.starts_with("<AcrylicBrush") { 30 } else { 15 });
+            .unwrap_or(if v.starts_with("<AcrylicBrush") {
+                30
+            } else {
+                15
+            });
         if let Some((rgba, opacity)) = tint {
             return Material::Acrylic {
                 tint: [rgba[0], rgba[1], rgba[2]],
@@ -203,7 +207,9 @@ pub fn resolve<'a>(name: &str, map: &'a HashMap<String, String>) -> Option<&'a s
 
 /// Resolves a constant to its material through the `$ref` chain.
 pub fn resolve_material(name: &str, map: &HashMap<String, String>) -> Material {
-    resolve(name, map).map(parse_material).unwrap_or(Material::Unknown)
+    resolve(name, map)
+        .map(parse_material)
+        .unwrap_or(Material::Unknown)
 }
 
 fn tint_of(m: &Material) -> Option<([u8; 3], f32)> {
@@ -260,7 +266,11 @@ pub fn distill(theme: &serde_json::Value) -> BandStyle {
     let mut out = BandStyle::default();
     let lines: Vec<String> = theme["styleConstants"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     if lines.is_empty() {
         return out;
@@ -303,7 +313,9 @@ pub fn distill(theme: &serde_json::Value) -> BandStyle {
             // conservatively: low-opacity tints read darker over any backdrop.
             luminance(*tint) * opacity.max(0.35) < 120.0
         }
-        Material::Solid([r, g, b, a]) => luminance([*r, *g, *b]) * (*a as f32 / 255.0).max(0.35) < 120.0,
+        Material::Solid([r, g, b, a]) => {
+            luminance([*r, *g, *b]) * (*a as f32 / 255.0).max(0.35) < 120.0
+        }
         _ => true,
     };
     out
@@ -396,7 +408,8 @@ mod tests {
     #[test]
     fn dollar_refs_resolve_through_chains() {
         let map = constant_map(&[
-            "Frosted=<WindhawkBlur BlurAmount=\"20\" TintColor=\"#0A0C10\" TintOpacity=\"0.78\" />".to_string(),
+            "Frosted=<WindhawkBlur BlurAmount=\"20\" TintColor=\"#0A0C10\" TintOpacity=\"0.78\" />"
+                .to_string(),
             "Background=$Frosted".to_string(),
         ]);
         match resolve_material("Background", &map) {
@@ -420,7 +433,10 @@ mod tests {
         assert_eq!(style.accent, [0xC1, 0x27, 0x2D]);
         assert_eq!(style.active, [0x8C, 0x1B, 0x20]);
         assert_eq!(style.radius, 6.0);
-        assert_eq!(style.start_image.as_deref(), Some("icone-windows-rouge.png"));
+        assert_eq!(
+            style.start_image.as_deref(),
+            Some("icone-windows-rouge.png")
+        );
         assert_eq!(style.start_width, 48.0);
         assert!(style.ink_light);
         assert_eq!(style.border.len(), 2);
@@ -452,7 +468,9 @@ mod tests {
 
     #[test]
     fn image_brush_extracts_its_source() {
-        let m = parse_material("<ImageBrush Stretch=\"Uniform\" ImageSource=\"zelda-kokiri-start.png\" />");
+        let m = parse_material(
+            "<ImageBrush Stretch=\"Uniform\" ImageSource=\"zelda-kokiri-start.png\" />",
+        );
         assert_eq!(m, Material::Image("zelda-kokiri-start.png".into()));
     }
 }

@@ -35,7 +35,7 @@
 //! zero / empty, and flags that need them are ignored (see [`DataTier`]).
 
 use super::bytes::{array16_at, set_u32, set_wide_field, u32_at, wide_field};
-use super::{IconKey, IconVersion, WireError, WireGuid, NOTIFY_SIGNATURE, sign_extend_handle};
+use super::{IconKey, IconVersion, NOTIFY_SIGNATURE, WireError, WireGuid, sign_extend_handle};
 
 /// `dwMessage` of the block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -311,15 +311,30 @@ impl NotifyIconData {
         })?;
         // only the structure itself is read; whatever follows is somebody else's
         let data = &data[..data.len().min(off::END)];
-        let scalar = |at: usize, min: DataTier| if tier >= min { u32_at(data, at).unwrap_or(0) } else { 0 };
+        let scalar = |at: usize, min: DataTier| {
+            if tier >= min {
+                u32_at(data, at).unwrap_or(0)
+            } else {
+                0
+            }
+        };
         // the tip exists in every tier; the rest of the text fields only from V2 on
         let tip = wide_field(data, off::TIP, TIP_UNITS);
         let (info, info_title) = if tier >= DataTier::V2 {
-            (wide_field(data, off::INFO, INFO_UNITS), wide_field(data, off::INFO_TITLE, TITLE_UNITS))
+            (
+                wide_field(data, off::INFO, INFO_UNITS),
+                wide_field(data, off::INFO_TITLE, TITLE_UNITS),
+            )
         } else {
             (String::new(), String::new())
         };
-        let guid = if tier >= DataTier::V3 { array16_at(data, off::GUID).map(WireGuid).unwrap_or_default() } else { WireGuid::default() };
+        let guid = if tier >= DataTier::V3 {
+            array16_at(data, off::GUID)
+                .map(WireGuid)
+                .unwrap_or_default()
+        } else {
+            WireGuid::default()
+        };
         Ok(NotifyIconData {
             cb_size: scalar(off::CB_SIZE, DataTier::Core),
             hwnd: scalar(off::HWND, DataTier::Core),
@@ -380,7 +395,10 @@ impl NotifyIconData {
         if self.has(nif::GUID) && !self.guid.is_zero() {
             IconKey::Guid(self.guid)
         } else {
-            IconKey::Wnd { hwnd: self.hwnd, uid: self.uid }
+            IconKey::Wnd {
+                hwnd: self.hwnd,
+                uid: self.uid,
+            }
         }
     }
 
@@ -402,7 +420,10 @@ impl NotifyIconData {
 
     /// `(dwState, dwStateMask)`, when `NIF_STATE` is set.
     pub fn state_update(&self) -> Option<StateUpdate> {
-        self.has(nif::STATE).then_some(StateUpdate { state: self.state, mask: self.state_mask })
+        self.has(nif::STATE).then_some(StateUpdate {
+            state: self.state,
+            mask: self.state_mask,
+        })
     }
 
     /// The balloon, when `NIF_INFO` is set.
@@ -427,7 +448,8 @@ impl NotifyIconData {
             large_icon: self.info_flags & niif::LARGE_ICON != 0,
             respect_quiet_time: self.info_flags & niif::RESPECT_QUIET_TIME != 0,
             realtime: self.flags & nif::REALTIME != 0,
-            user_icon: (self.tier >= DataTier::Full && self.balloon_icon != 0).then(|| sign_extend_handle(self.balloon_icon)),
+            user_icon: (self.tier >= DataTier::Full && self.balloon_icon != 0)
+                .then(|| sign_extend_handle(self.balloon_icon)),
             timeout_ms: self.timeout_or_version,
         })
     }
@@ -459,7 +481,11 @@ impl NotifyIconData {
             (968, 64, SenderVariant::V3),
             (976, 64, SenderVariant::Full),
         ];
-        TABLE.iter().filter(|(cb, _, _)| *cb == self.cb_size).map(|&(_, bits, variant)| SenderLayout { bits, variant }).collect()
+        TABLE
+            .iter()
+            .filter(|(cb, _, _)| *cb == self.cb_size)
+            .map(|&(_, bits, variant)| SenderLayout { bits, variant })
+            .collect()
     }
 }
 
@@ -478,19 +504,40 @@ impl NotifyIconRequest {
     /// Parses a whole `dwData = 1` block (`cbData` bytes). Needs at least [`MIN_PAYLOAD_LEN`] (32) bytes; checks the signature and that
     /// `dwMessage` is one of the five `NIM_*` values.
     pub fn parse(payload: &[u8]) -> Result<NotifyIconRequest, WireError> {
-        let sig = u32_at(payload, 0).ok_or(WireError::Truncated { what: "tray notify header", need: HEADER_LEN, have: payload.len() })?;
-        let msg = u32_at(payload, 4).ok_or(WireError::Truncated { what: "tray notify header", need: HEADER_LEN, have: payload.len() })?;
+        let sig = u32_at(payload, 0).ok_or(WireError::Truncated {
+            what: "tray notify header",
+            need: HEADER_LEN,
+            have: payload.len(),
+        })?;
+        let msg = u32_at(payload, 4).ok_or(WireError::Truncated {
+            what: "tray notify header",
+            need: HEADER_LEN,
+            have: payload.len(),
+        })?;
         if sig != NOTIFY_SIGNATURE {
             return Err(WireError::BadSignature { found: sig });
         }
         let message = Nim::from_u32(msg).ok_or(WireError::UnknownNotifyMessage(msg))?;
         if payload.len() < MIN_PAYLOAD_LEN {
-            return Err(WireError::Truncated { what: "tray notify data", need: MIN_PAYLOAD_LEN, have: payload.len() });
+            return Err(WireError::Truncated {
+                what: "tray notify data",
+                need: MIN_PAYLOAD_LEN,
+                have: payload.len(),
+            });
         }
         let data = NotifyIconData::parse(&payload[HEADER_LEN..])?;
         let trailing_len = payload.len().saturating_sub(PAYLOAD_LEN);
-        let trailing_word = if trailing_len >= 4 { u32_at(payload, PAYLOAD_LEN) } else { None };
-        Ok(NotifyIconRequest { message, data, trailing_len, trailing_word })
+        let trailing_word = if trailing_len >= 4 {
+            u32_at(payload, PAYLOAD_LEN)
+        } else {
+            None
+        };
+        Ok(NotifyIconRequest {
+            message,
+            data,
+            trailing_len,
+            trailing_word,
+        })
     }
 
     /// The block as shell32 builds it: signature, message, the 956 bytes, and the trailing word when one was parsed.
@@ -518,7 +565,11 @@ pub fn nif_names(flags: u32) -> String {
         (nif::REALTIME, "REALTIME"),
         (nif::SHOWTIP, "SHOWTIP"),
     ];
-    let mut out: Vec<String> = names.iter().filter(|(b, _)| flags & b != 0).map(|(_, n)| (*n).to_string()).collect();
+    let mut out: Vec<String> = names
+        .iter()
+        .filter(|(b, _)| flags & b != 0)
+        .map(|(_, n)| (*n).to_string())
+        .collect();
     let unknown = flags & !0xFF;
     if unknown != 0 {
         out.push(format!("{unknown:#x}"));
@@ -562,7 +613,10 @@ pub(crate) mod tests_support {
         put32(&mut b, 0x328, 5000); // uTimeout
         put_wide(&mut b, 0x32C, "Balloon title");
         put32(&mut b, 0x3AC, 1 | 0x10); // dwInfoFlags NIIF_INFO|NOSOUND
-        b[0x3B0..0x3C0].copy_from_slice(&[0x73, 0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C]);
+        b[0x3B0..0x3C0].copy_from_slice(&[
+            0x73, 0xAE, 0x20, 0x78, 0xE3, 0x23, 0x29, 0x42, 0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D,
+            0x5B, 0x9C,
+        ]);
         put32(&mut b, 0x3C0, 0x0002_0003); // hBalloonIcon
         b
     }
@@ -570,67 +624,67 @@ pub(crate) mod tests_support {
 
 #[cfg(test)]
 mod tests {
-        // Test-only shim: the upstream cross-checks ran against the `windows`
-        // crate; the port carries the stable SDK ABI values inline instead.
-        #[allow(dead_code, non_snake_case, non_upper_case_globals)]
-        mod sh {
-            pub const NIF_MESSAGE: u32 = 0x1;
-            pub const NIF_ICON: u32 = 0x2;
-            pub const NIF_TIP: u32 = 0x4;
-            pub const NIF_STATE: u32 = 0x8;
-            pub const NIF_INFO: u32 = 0x10;
-            pub const NIF_GUID: u32 = 0x20;
-            pub const NIF_REALTIME: u32 = 0x40;
-            pub const NIF_SHOWTIP: u32 = 0x80;
-            pub const NIIF_INFO: u32 = 0x1;
-            pub const NIIF_WARNING: u32 = 0x2;
-            pub const NIIF_ERROR: u32 = 0x3;
-            pub const NIIF_USER: u32 = 0x4;
-            pub const NIIF_ICON_MASK: u32 = 0xF;
-            pub const NIIF_NOSOUND: u32 = 0x10;
-            pub const NIIF_LARGE_ICON: u32 = 0x20;
-            pub const NIIF_RESPECT_QUIET_TIME: u32 = 0x80;
-            pub const NIM_ADD: u32 = 0;
-            pub const NIM_MODIFY: u32 = 1;
-            pub const NIM_DELETE: u32 = 2;
-            pub const NIM_SETFOCUS: u32 = 3;
-            pub const NIM_SETVERSION: u32 = 4;
-            pub const NIN_SELECT: u32 = 0x400;
-            pub const NINF_KEY: u32 = 1;
-            pub const NIN_BALLOONSHOW: u32 = 0x402;
-            pub const NIN_BALLOONTIMEOUT: u32 = 0x404;
-            pub const NIN_BALLOONHIDE: u32 = 0x403;
-            pub const NIN_BALLOONUSERCLICK: u32 = 0x405;
-            pub const NIN_POPUPOPEN: u32 = 0x406;
-            pub const NIN_POPUPCLOSE: u32 = 0x407;
-            pub const NIS_HIDDEN: u32 = 1;
-            pub const NIS_SHAREDICON: u32 = 2;
-            pub const ABM_NEW: u32 = 0;
-            pub const ABM_REMOVE: u32 = 1;
-            pub const ABM_QUERYPOS: u32 = 2;
-            pub const ABM_SETPOS: u32 = 3;
-            pub const ABM_GETSTATE: u32 = 4;
-            pub const ABM_GETTASKBARPOS: u32 = 5;
-            pub const ABM_ACTIVATE: u32 = 6;
-            pub const ABM_GETAUTOHIDEBAR: u32 = 7;
-            pub const ABM_SETAUTOHIDEBAR: u32 = 8;
-            pub const ABM_WINDOWPOSCHANGED: u32 = 9;
-            pub const ABM_SETSTATE: u32 = 10;
-        }
-        #[allow(dead_code, non_snake_case, non_upper_case_globals)]
-        mod wm {
-            pub const WM_MOUSEMOVE: u32 = 0x200;
-            pub const WM_MOUSEFIRST: u32 = 0x200;
-            pub const WM_LBUTTONDOWN: u32 = 0x201;
-            pub const WM_LBUTTONUP: u32 = 0x202;
-            pub const WM_LBUTTONDBLCLK: u32 = 0x203;
-            pub const WM_RBUTTONDOWN: u32 = 0x204;
-            pub const WM_RBUTTONUP: u32 = 0x205;
-            pub const WM_MBUTTONDOWN: u32 = 0x207;
-            pub const WM_MBUTTONUP: u32 = 0x208;
-            pub const WM_CONTEXTMENU: u32 = 0x7B;
-            pub const WM_USER: u32 = 0x400;
-        }
+    // Test-only shim: the upstream cross-checks ran against the `windows`
+    // crate; the port carries the stable SDK ABI values inline instead.
+    #[allow(dead_code, non_snake_case, non_upper_case_globals)]
+    mod sh {
+        pub const NIF_MESSAGE: u32 = 0x1;
+        pub const NIF_ICON: u32 = 0x2;
+        pub const NIF_TIP: u32 = 0x4;
+        pub const NIF_STATE: u32 = 0x8;
+        pub const NIF_INFO: u32 = 0x10;
+        pub const NIF_GUID: u32 = 0x20;
+        pub const NIF_REALTIME: u32 = 0x40;
+        pub const NIF_SHOWTIP: u32 = 0x80;
+        pub const NIIF_INFO: u32 = 0x1;
+        pub const NIIF_WARNING: u32 = 0x2;
+        pub const NIIF_ERROR: u32 = 0x3;
+        pub const NIIF_USER: u32 = 0x4;
+        pub const NIIF_ICON_MASK: u32 = 0xF;
+        pub const NIIF_NOSOUND: u32 = 0x10;
+        pub const NIIF_LARGE_ICON: u32 = 0x20;
+        pub const NIIF_RESPECT_QUIET_TIME: u32 = 0x80;
+        pub const NIM_ADD: u32 = 0;
+        pub const NIM_MODIFY: u32 = 1;
+        pub const NIM_DELETE: u32 = 2;
+        pub const NIM_SETFOCUS: u32 = 3;
+        pub const NIM_SETVERSION: u32 = 4;
+        pub const NIN_SELECT: u32 = 0x400;
+        pub const NINF_KEY: u32 = 1;
+        pub const NIN_BALLOONSHOW: u32 = 0x402;
+        pub const NIN_BALLOONTIMEOUT: u32 = 0x404;
+        pub const NIN_BALLOONHIDE: u32 = 0x403;
+        pub const NIN_BALLOONUSERCLICK: u32 = 0x405;
+        pub const NIN_POPUPOPEN: u32 = 0x406;
+        pub const NIN_POPUPCLOSE: u32 = 0x407;
+        pub const NIS_HIDDEN: u32 = 1;
+        pub const NIS_SHAREDICON: u32 = 2;
+        pub const ABM_NEW: u32 = 0;
+        pub const ABM_REMOVE: u32 = 1;
+        pub const ABM_QUERYPOS: u32 = 2;
+        pub const ABM_SETPOS: u32 = 3;
+        pub const ABM_GETSTATE: u32 = 4;
+        pub const ABM_GETTASKBARPOS: u32 = 5;
+        pub const ABM_ACTIVATE: u32 = 6;
+        pub const ABM_GETAUTOHIDEBAR: u32 = 7;
+        pub const ABM_SETAUTOHIDEBAR: u32 = 8;
+        pub const ABM_WINDOWPOSCHANGED: u32 = 9;
+        pub const ABM_SETSTATE: u32 = 10;
+    }
+    #[allow(dead_code, non_snake_case, non_upper_case_globals)]
+    mod wm {
+        pub const WM_MOUSEMOVE: u32 = 0x200;
+        pub const WM_MOUSEFIRST: u32 = 0x200;
+        pub const WM_LBUTTONDOWN: u32 = 0x201;
+        pub const WM_LBUTTONUP: u32 = 0x202;
+        pub const WM_LBUTTONDBLCLK: u32 = 0x203;
+        pub const WM_RBUTTONDOWN: u32 = 0x204;
+        pub const WM_RBUTTONUP: u32 = 0x205;
+        pub const WM_MBUTTONDOWN: u32 = 0x207;
+        pub const WM_MBUTTONUP: u32 = 0x208;
+        pub const WM_CONTEXTMENU: u32 = 0x7B;
+        pub const WM_USER: u32 = 0x400;
+    }
     use super::tests_support::*;
     use super::*;
     use crate::tray_wire::XorShift;
@@ -737,12 +791,25 @@ mod tests {
         assert_eq!(d.tip_text(), None);
         assert_eq!(d.state_update(), None);
         assert_eq!(d.balloon(), None);
-        assert_eq!(d.key(), IconKey::Wnd { hwnd: 0x0001_0ABC, uid: 7 });
+        assert_eq!(
+            d.key(),
+            IconKey::Wnd {
+                hwnd: 0x0001_0ABC,
+                uid: 7
+            }
+        );
     }
 
     #[test]
     fn single_flags_each_enable_only_their_field() {
-        for (flag, which) in [(nif::MESSAGE, 0), (nif::ICON, 1), (nif::TIP, 2), (nif::STATE, 3), (nif::INFO, 4), (nif::GUID, 5)] {
+        for (flag, which) in [
+            (nif::MESSAGE, 0),
+            (nif::ICON, 1),
+            (nif::TIP, 2),
+            (nif::STATE, 3),
+            (nif::INFO, 4),
+            (nif::GUID, 5),
+        ] {
             let mut raw = golden_full();
             put32(&mut raw, 0x014, flag);
             let d = NotifyIconRequest::parse(&raw).unwrap().data;
@@ -765,7 +832,13 @@ mod tests {
         let mut raw = golden_full();
         raw[0x3B0..0x3C0].fill(0);
         let d = NotifyIconRequest::parse(&raw).unwrap().data;
-        assert_eq!(d.key(), IconKey::Wnd { hwnd: 0x0001_0ABC, uid: 7 });
+        assert_eq!(
+            d.key(),
+            IconKey::Wnd {
+                hwnd: 0x0001_0ABC,
+                uid: 7
+            }
+        );
     }
 
     #[test]
@@ -792,25 +865,50 @@ mod tests {
         ] {
             let mut raw = golden_full();
             put32(&mut raw, 0x3AC, flags | 0x20 | 0x80);
-            let b = NotifyIconRequest::parse(&raw).unwrap().data.balloon().unwrap();
+            let b = NotifyIconRequest::parse(&raw)
+                .unwrap()
+                .data
+                .balloon()
+                .unwrap();
             assert_eq!(b.kind, kind);
             assert!(b.large_icon && b.respect_quiet_time && !b.no_sound);
         }
         let mut raw = golden_full();
         put32(&mut raw, 0x014, 0x10 | 0x40);
-        let b = NotifyIconRequest::parse(&raw).unwrap().data.balloon().unwrap();
+        let b = NotifyIconRequest::parse(&raw)
+            .unwrap()
+            .data
+            .balloon()
+            .unwrap();
         assert!(b.realtime);
         put32(&mut raw, 0x3C0, 0);
-        assert_eq!(NotifyIconRequest::parse(&raw).unwrap().data.balloon().unwrap().user_icon, None);
+        assert_eq!(
+            NotifyIconRequest::parse(&raw)
+                .unwrap()
+                .data
+                .balloon()
+                .unwrap()
+                .user_icon,
+            None
+        );
     }
 
     #[test]
     fn state_merge_changes_only_masked_bits() {
-        let s = StateUpdate { state: 0b01, mask: 0b01 };
+        let s = StateUpdate {
+            state: 0b01,
+            mask: 0b01,
+        };
         assert_eq!(s.merge(0b10), 0b11);
-        let s = StateUpdate { state: 0b00, mask: 0b01 };
+        let s = StateUpdate {
+            state: 0b00,
+            mask: 0b01,
+        };
         assert_eq!(s.merge(0b11), 0b10);
-        let s = StateUpdate { state: 0b11, mask: 0b00 };
+        let s = StateUpdate {
+            state: 0b11,
+            mask: 0b00,
+        };
         assert_eq!(s.merge(0b10), 0b10, "an empty mask changes nothing");
         assert_eq!(StateUpdate { state: 2, mask: 2 }.shared_icon(), Some(true));
         assert_eq!(StateUpdate { state: 1, mask: 2 }.hidden(), None);
@@ -826,13 +924,23 @@ mod tests {
         for m in [5u32, 6, 0xFF, u32::MAX] {
             let mut raw = golden_full();
             put32(&mut raw, 4, m);
-            assert_eq!(NotifyIconRequest::parse(&raw), Err(WireError::UnknownNotifyMessage(m)));
+            assert_eq!(
+                NotifyIconRequest::parse(&raw),
+                Err(WireError::UnknownNotifyMessage(m))
+            );
         }
     }
 
     #[test]
     fn set_version_reads_the_union_word() {
-        for (v, want) in [(0, Some(IconVersion::V0)), (3, Some(IconVersion::V3)), (4, Some(IconVersion::V4)), (1, None), (5, None), (5000, None)] {
+        for (v, want) in [
+            (0, Some(IconVersion::V0)),
+            (3, Some(IconVersion::V3)),
+            (4, Some(IconVersion::V4)),
+            (1, None),
+            (5, None),
+            (5000, None),
+        ] {
             let mut raw = golden_full();
             put32(&mut raw, 4, 4);
             put32(&mut raw, 0x328, v);
@@ -851,7 +959,11 @@ mod tests {
         for n in MIN_PAYLOAD_LEN..=raw.len() {
             let r = NotifyIconRequest::parse(&raw[..n]).unwrap();
             let whole = r.data.tier >= DataTier::V2;
-            assert_eq!(r.data.requested_version(), whole.then_some(IconVersion::V4), "len {n}");
+            assert_eq!(
+                r.data.requested_version(),
+                whole.then_some(IconVersion::V4),
+                "len {n}"
+            );
         }
     }
 
@@ -860,7 +972,10 @@ mod tests {
         for sig in [0u32, 0x3475_3422, 0x2334_7534, u32::MAX] {
             let mut raw = golden_full();
             put32(&mut raw, 0, sig);
-            assert_eq!(NotifyIconRequest::parse(&raw), Err(WireError::BadSignature { found: sig }));
+            assert_eq!(
+                NotifyIconRequest::parse(&raw),
+                Err(WireError::BadSignature { found: sig })
+            );
         }
     }
 
@@ -870,7 +985,10 @@ mod tests {
         for n in 0..=raw.len() {
             let r = NotifyIconRequest::parse(&raw[..n]);
             if n < MIN_PAYLOAD_LEN {
-                assert!(matches!(r, Err(WireError::Truncated { .. })), "len {n}: {r:?}");
+                assert!(
+                    matches!(r, Err(WireError::Truncated { .. })),
+                    "len {n}: {r:?}"
+                );
             } else {
                 let r = r.unwrap_or_else(|e| panic!("len {n}: {e}"));
                 // the tier follows the length
@@ -894,8 +1012,14 @@ mod tests {
             }
         }
         // short wrong-signature block: the header check comes first
-        assert!(matches!(NotifyIconRequest::parse(&[1, 2, 3]), Err(WireError::Truncated { .. })));
-        assert_eq!(NotifyIconRequest::parse(&[0; 8]), Err(WireError::BadSignature { found: 0 }));
+        assert!(matches!(
+            NotifyIconRequest::parse(&[1, 2, 3]),
+            Err(WireError::Truncated { .. })
+        ));
+        assert_eq!(
+            NotifyIconRequest::parse(&[0; 8]),
+            Err(WireError::BadSignature { found: 0 })
+        );
     }
 
     #[test]
@@ -913,7 +1037,10 @@ mod tests {
         assert_eq!(DataTier::from_len(0x3BC), Some(DataTier::Full));
         assert_eq!(DataTier::from_len(100_000), Some(DataTier::Full));
         // the NIF bits a tier admits
-        assert_eq!(DataTier::Core.allowed_flags() & (nif::STATE | nif::INFO | nif::GUID), 0);
+        assert_eq!(
+            DataTier::Core.allowed_flags() & (nif::STATE | nif::INFO | nif::GUID),
+            0
+        );
         assert_eq!(DataTier::V2.allowed_flags() & nif::GUID, 0);
         assert_ne!(DataTier::V2.allowed_flags() & nif::INFO, 0);
         assert_ne!(DataTier::V3.allowed_flags() & nif::GUID, 0);
@@ -942,7 +1069,11 @@ mod tests {
         let v3 = NotifyIconRequest::parse(&raw[..8 + 0x3B8]).unwrap().data;
         assert_eq!(v3.tier, DataTier::V3);
         assert!(matches!(v3.key(), IconKey::Guid(_)));
-        assert_eq!(v3.balloon().unwrap().user_icon, None, "hBalloonIcon is not inside a V3-sized block");
+        assert_eq!(
+            v3.balloon().unwrap().user_icon,
+            None,
+            "hBalloonIcon is not inside a V3-sized block"
+        );
     }
 
     #[test]
@@ -982,7 +1113,11 @@ mod tests {
         let raw = golden_full();
         let r = NotifyIconRequest::parse(&raw).unwrap();
         assert_eq!(r.encode(), raw, "bytes -> request -> bytes");
-        assert_eq!(NotifyIconRequest::parse(&r.encode()).unwrap(), r, "request -> bytes -> request");
+        assert_eq!(
+            NotifyIconRequest::parse(&r.encode()).unwrap(),
+            r,
+            "request -> bytes -> request"
+        );
     }
 
     #[test]
@@ -1025,8 +1160,19 @@ mod tests {
             balloon_icon: 0,
             tier: DataTier::Full,
         };
-        for msg in [Nim::Add, Nim::Modify, Nim::Delete, Nim::SetFocus, Nim::SetVersion] {
-            let r = NotifyIconRequest { message: msg, data: d.clone(), trailing_len: 0, trailing_word: None };
+        for msg in [
+            Nim::Add,
+            Nim::Modify,
+            Nim::Delete,
+            Nim::SetFocus,
+            Nim::SetVersion,
+        ] {
+            let r = NotifyIconRequest {
+                message: msg,
+                data: d.clone(),
+                trailing_len: 0,
+                trailing_word: None,
+            };
             assert_eq!(NotifyIconRequest::parse(&r.encode()).unwrap(), r);
         }
         // over-long text is cut at encode, never overflows into the next field
@@ -1034,7 +1180,16 @@ mod tests {
         long.tip = "a".repeat(500);
         long.info = "b".repeat(500);
         long.info_title = "c".repeat(500);
-        let back = NotifyIconRequest::parse(&NotifyIconRequest { message: Nim::Add, data: long, trailing_len: 0, trailing_word: None }.encode()).unwrap();
+        let back = NotifyIconRequest::parse(
+            &NotifyIconRequest {
+                message: Nim::Add,
+                data: long,
+                trailing_len: 0,
+                trailing_word: None,
+            }
+            .encode(),
+        )
+        .unwrap();
         assert_eq!(back.data.tip.len(), 127);
         assert_eq!(back.data.info.len(), 255);
         assert_eq!(back.data.info_title.len(), 63);
@@ -1048,9 +1203,24 @@ mod tests {
         let mut b = golden_full();
         put32(&mut a, 8, 956);
         put32(&mut b, 8, 976);
-        let (ra, rb) = (NotifyIconRequest::parse(&a).unwrap(), NotifyIconRequest::parse(&b).unwrap());
-        assert_eq!(ra.data.sender_layouts(), vec![SenderLayout { bits: 32, variant: SenderVariant::Full }]);
-        assert_eq!(rb.data.sender_layouts(), vec![SenderLayout { bits: 64, variant: SenderVariant::Full }]);
+        let (ra, rb) = (
+            NotifyIconRequest::parse(&a).unwrap(),
+            NotifyIconRequest::parse(&b).unwrap(),
+        );
+        assert_eq!(
+            ra.data.sender_layouts(),
+            vec![SenderLayout {
+                bits: 32,
+                variant: SenderVariant::Full
+            }]
+        );
+        assert_eq!(
+            rb.data.sender_layouts(),
+            vec![SenderLayout {
+                bits: 64,
+                variant: SenderVariant::Full
+            }]
+        );
         let mut rb_fixed = rb.clone();
         rb_fixed.data.cb_size = 956;
         assert_eq!(ra, rb_fixed);
@@ -1068,18 +1238,43 @@ mod tests {
         ] {
             let mut raw = golden_full();
             put32(&mut raw, 8, cb);
-            let l = NotifyIconRequest::parse(&raw).unwrap().data.sender_layouts();
+            let l = NotifyIconRequest::parse(&raw)
+                .unwrap()
+                .data
+                .sender_layouts();
             assert_eq!(l, vec![SenderLayout { bits, variant }], "cbSize {cb}");
         }
         // 952 is both the 32-bit V3 and the 64-bit V2 size
         let mut raw = golden_full();
         put32(&mut raw, 8, 952);
-        let l = NotifyIconRequest::parse(&raw).unwrap().data.sender_layouts();
-        assert_eq!(l, vec![SenderLayout { bits: 32, variant: SenderVariant::V3 }, SenderLayout { bits: 64, variant: SenderVariant::V2 }]);
+        let l = NotifyIconRequest::parse(&raw)
+            .unwrap()
+            .data
+            .sender_layouts();
+        assert_eq!(
+            l,
+            vec![
+                SenderLayout {
+                    bits: 32,
+                    variant: SenderVariant::V3
+                },
+                SenderLayout {
+                    bits: 64,
+                    variant: SenderVariant::V2
+                }
+            ]
+        );
         for cb in [0u32, 1, 100, 957, 4000, u32::MAX] {
             let mut raw = golden_full();
             put32(&mut raw, 8, cb);
-            assert!(NotifyIconRequest::parse(&raw).unwrap().data.sender_layouts().is_empty(), "cbSize {cb}");
+            assert!(
+                NotifyIconRequest::parse(&raw)
+                    .unwrap()
+                    .data
+                    .sender_layouts()
+                    .is_empty(),
+                "cbSize {cb}"
+            );
         }
     }
 
@@ -1095,8 +1290,14 @@ mod tests {
     #[test]
     fn nif_names_lists_bits() {
         assert_eq!(nif_names(0), "-");
-        assert_eq!(nif_names(nif::MESSAGE | nif::ICON | nif::TIP), "MESSAGE|ICON|TIP");
-        assert_eq!(nif_names(0xFF), "MESSAGE|ICON|TIP|STATE|INFO|GUID|REALTIME|SHOWTIP");
+        assert_eq!(
+            nif_names(nif::MESSAGE | nif::ICON | nif::TIP),
+            "MESSAGE|ICON|TIP"
+        );
+        assert_eq!(
+            nif_names(0xFF),
+            "MESSAGE|ICON|TIP|STATE|INFO|GUID|REALTIME|SHOWTIP"
+        );
         assert_eq!(nif_names(0x100), "0x100");
     }
 
@@ -1120,7 +1321,16 @@ mod tests {
             if let Ok(r) = NotifyIconRequest::parse(&b) {
                 // exercise every accessor on whatever came out
                 let d = &r.data;
-                let _ = (d.key(), d.callback(), d.icon_handle(), d.tip_text(), d.state_update(), d.balloon(), d.requested_version(), d.sender_layouts());
+                let _ = (
+                    d.key(),
+                    d.callback(),
+                    d.icon_handle(),
+                    d.tip_text(),
+                    d.state_update(),
+                    d.balloon(),
+                    d.requested_version(),
+                    d.sender_layouts(),
+                );
                 let _ = r.encode();
             }
         }

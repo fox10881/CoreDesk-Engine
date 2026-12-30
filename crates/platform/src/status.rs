@@ -37,8 +37,15 @@ unsafe fn vmethod(obj: *mut c_void, idx: usize) -> VtableEntry {
 }
 
 type FnRelease = unsafe extern "system" fn(*mut c_void) -> u32;
-type FnGetDefaultEndpoint = unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32;
-type FnActivate = unsafe extern "system" fn(*mut c_void, *const windows_core::GUID, u32, *const c_void, *mut *mut c_void) -> i32;
+type FnGetDefaultEndpoint =
+    unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32;
+type FnActivate = unsafe extern "system" fn(
+    *mut c_void,
+    *const windows_core::GUID,
+    u32,
+    *const c_void,
+    *mut *mut c_void,
+) -> i32;
 type FnGetScalar = unsafe extern "system" fn(*mut c_void, *mut f32) -> i32;
 type FnGetMute = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
 
@@ -101,7 +108,10 @@ pub fn master_volume() -> Option<(u8, bool)> {
         if hr1 < 0 || hr2 < 0 {
             return None;
         }
-        Some((((scalar * 100.0).round() as i32).clamp(0, 100) as u8, muted != 0))
+        Some((
+            ((scalar * 100.0).round() as i32).clamp(0, 100) as u8,
+            muted != 0,
+        ))
     }
 }
 
@@ -139,7 +149,8 @@ pub fn battery_percent() -> Option<u8> {
         if !GetSystemPowerStatus(&mut st).as_bool() {
             return None;
         }
-        if st.battery_flag & BATTERY_FLAG_NO_BATTERY != 0 || st.battery_flag == BATTERY_FLAG_UNKNOWN {
+        if st.battery_flag & BATTERY_FLAG_NO_BATTERY != 0 || st.battery_flag == BATTERY_FLAG_UNKNOWN
+        {
             return None;
         }
         if st.battery_life_percent > 100 {

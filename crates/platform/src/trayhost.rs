@@ -10,9 +10,9 @@
 //! Explorer whatever the parser says, and the model updates only from successful parses.
 
 use crate::bindings::*;
-use crate::tray_wire::forward::{decide, Action, PickPolicy, SelfIdentity, WindowInfo};
-use crate::tray_wire::notify::{nif, Nim};
-use crate::tray_wire::{parse_copydata, sign_extend_handle, TrayRequest};
+use crate::tray_wire::forward::{Action, PickPolicy, SelfIdentity, WindowInfo, decide};
+use crate::tray_wire::notify::{Nim, nif};
+use crate::tray_wire::{TrayRequest, parse_copydata, sign_extend_handle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -224,7 +224,9 @@ fn exe_name_of(pid: u32) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: buffer valid for len wide chars.
-    let ok = unsafe { QueryFullProcessImageNameW(proc, 0, windows_core::PWSTR(buf.as_mut_ptr()), &mut len) };
+    let ok = unsafe {
+        QueryFullProcessImageNameW(proc, 0, windows_core::PWSTR(buf.as_mut_ptr()), &mut len)
+    };
     let _ = unsafe { CloseHandle(proc) };
     if !ok.as_bool() || len == 0 {
         return None;
@@ -289,7 +291,7 @@ impl TrayHost {
         let class = wide("Shell_TrayWnd");
         // SAFETY: plain FFI; module handle of our own exe.
         let hinst = unsafe { GetModuleHandleW(windows_core::PCWSTR::null()) };
-        let mut wc = WNDCLASSEXW {
+        let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
             lpfnWndProc: Some(host_wndproc),
@@ -309,7 +311,6 @@ impl TrayHost {
         if atom.0 == 0 {
             tracing::warn!(error = ?std::io::Error::last_os_error(), "trayhost: class registration failed");
         }
-        wc.lpszClassName = windows_core::PCWSTR::null();
 
         const WS_POPUP: u32 = 0x8000_0000;
         const WS_EX_TOPMOST: u32 = 0x8;
@@ -321,7 +322,11 @@ impl TrayHost {
         // wiring happens after, through SetWindowLongPtrW.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
                 windows_core::PCWSTR(class.as_ptr()),
                 windows_core::PCWSTR(class.as_ptr()),
                 WS_POPUP,
@@ -348,7 +353,8 @@ impl TrayHost {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
             // An elevated sender's copydata would otherwise bounce off the
             // integrity filter — its icon would exist in no tray at all.
-            let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, core::ptr::null_mut());
+            let _ =
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, core::ptr::null_mut());
         }
 
         // SAFETY: plain FFI registration query.
@@ -418,8 +424,14 @@ impl TrayHost {
     /// registered callback message. Version-unknown icons get the hybrid
     /// packing — v0 button messages plus the one v4 trigger — the rustyfiles
     /// answer to "right click does nothing" (their issue 22).
-    pub fn deliver(icon: &TrayIcon, ev: crate::tray_wire::click::HostEvent, anchor: crate::tray_wire::Point) {
-        use crate::tray_wire::click::{callbacks, callbacks_unknown, grants_foreground, ClickOptions, IconRef};
+    pub fn deliver(
+        icon: &TrayIcon,
+        ev: crate::tray_wire::click::HostEvent,
+        anchor: crate::tray_wire::Point,
+    ) {
+        use crate::tray_wire::click::{
+            ClickOptions, IconRef, callbacks, callbacks_unknown, grants_foreground,
+        };
         if icon.callback_message == 0 {
             return;
         }
@@ -449,7 +461,12 @@ impl TrayHost {
                 }
             }
             for cb in queue {
-                let _ = PostMessageW(Some(hwnd), icon.callback_message, WPARAM(cb.wparam), LPARAM(cb.lparam));
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    icon.callback_message,
+                    WPARAM(cb.wparam),
+                    LPARAM(cb.lparam),
+                );
             }
         }
     }
@@ -524,7 +541,10 @@ fn handle_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
         };
         let verdict = answer.map(|r| r != 0);
         with_host(hwnd, |host| {
-            host.inner.borrow_mut().model.apply(&req, verdict, owner_alive);
+            host.inner
+                .borrow_mut()
+                .model
+                .apply(&req, verdict, owner_alive);
             tracing::info!(
                 message = req.message.name(),
                 uid = req.data.uid,
@@ -535,7 +555,11 @@ fn handle_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> usize {
             );
         });
     } else {
-        tracing::info!(dw_data = cds.dw_data, cb_data = cds.cb_data, "trayhost: unparsed copydata");
+        tracing::info!(
+            dw_data = cds.dw_data,
+            cb_data = cds.cb_data,
+            "trayhost: unparsed copydata"
+        );
     }
     answer.unwrap_or(0)
 }
@@ -558,10 +582,7 @@ fn owner_window_alive(hwnd: u32) -> bool {
 /// Forwards the marshaled copydata verbatim. `Some(result)` is Explorer's
 /// answer; `None` means no answer arrived (no tray, or a timeout).
 fn forward_raw(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
-    let real = with_host(hwnd, |host| host.inner.borrow().real_tray).flatten();
-    let Some(real) = real else {
-        return None;
-    };
+    let real = with_host(hwnd, |host| host.inner.borrow().real_tray).flatten()?;
     let mut result: usize = 0;
     // SAFETY: forwarding the marshaled copydata verbatim — the timeout keeps a
     // hung Explorer from hanging every tray sender in the system.
@@ -633,7 +654,10 @@ mod tests {
         m.apply(&req(Nim::Add, 8, "two"), Some(true), true);
         assert_eq!(m.snapshot().len(), 2);
         assert_eq!(m.snapshot()[0].tip, "one");
-        assert!(m.snapshot()[0].version_known, "an accepted add resets the version to a known 0");
+        assert!(
+            m.snapshot()[0].version_known,
+            "an accepted add resets the version to a known 0"
+        );
         // insertion order is stable regardless of z-order churn
         m.apply(&req(Nim::Modify, 7, "one-renamed"), Some(true), true);
         let snap = m.snapshot();
@@ -697,7 +721,10 @@ mod tests {
         m.apply(&req(full), Some(true), true);
         assert_eq!(m.snapshot().len(), 1);
         assert_eq!(m.snapshot()[0].tip, "adoptee");
-        assert!(!m.snapshot()[0].version_known, "an adopted icon's version lives in Explorer");
+        assert!(
+            !m.snapshot()[0].version_known,
+            "an adopted icon's version lives in Explorer"
+        );
     }
 
     #[test]
@@ -732,7 +759,11 @@ mod tests {
         m.apply(&req(Nim::SetVersion, 5, 4, 0), Some(true), false);
         assert_eq!(m.snapshot().len(), 0, "set-version of unknown never adds");
         // Later its full modify arrives — adopted with the remembered version.
-        m.apply(&req(Nim::Modify, 5, 0, nif::ICON | nif::TIP | nif::MESSAGE), Some(true), true);
+        m.apply(
+            &req(Nim::Modify, 5, 0, nif::ICON | nif::TIP | nif::MESSAGE),
+            Some(true),
+            true,
+        );
         let snap = m.snapshot();
         assert_eq!(snap.len(), 1);
         assert!(snap[0].version_known);
@@ -745,29 +776,33 @@ mod tests {
         let mut m = Model::default();
         let mut guid = crate::tray_wire::WireGuid::default();
         guid.0[0] = 1;
-        m.apply(&NotifyIconRequest {
-            message: Nim::Add,
-            data: NotifyIconData {
-                cb_size: 0,
-                hwnd: 0x1000,
-                uid: 1,
-                flags: nif::GUID | nif::ICON,
-                callback_message: 0,
-                icon: 0x42,
-                tip: String::new(),
-                state: 0,
-                state_mask: 0,
-                info: String::new(),
-                timeout_or_version: 0,
-                info_title: String::new(),
-                info_flags: 0,
-                guid,
-                balloon_icon: 0,
-                tier: DataTier::Full,
+        m.apply(
+            &NotifyIconRequest {
+                message: Nim::Add,
+                data: NotifyIconData {
+                    cb_size: 0,
+                    hwnd: 0x1000,
+                    uid: 1,
+                    flags: nif::GUID | nif::ICON,
+                    callback_message: 0,
+                    icon: 0x42,
+                    tip: String::new(),
+                    state: 0,
+                    state_mask: 0,
+                    info: String::new(),
+                    timeout_or_version: 0,
+                    info_title: String::new(),
+                    info_flags: 0,
+                    guid,
+                    balloon_icon: 0,
+                    tier: DataTier::Full,
+                },
+                trailing_len: 0,
+                trailing_word: None,
             },
-            trailing_len: 0,
-            trailing_word: None,
-        }, Some(true), true);
+            Some(true),
+            true,
+        );
         assert!(matches!(m.snapshot()[0].key, TrayKey::Guid(_)));
     }
 }

@@ -16,7 +16,11 @@ use std::path::PathBuf;
 fn logline(config_dir: &std::path::Path, line: &str) {
     use std::io::Write;
     let path = config_dir.join("watchdog.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -41,7 +45,10 @@ fn main() {
     // Block until the parent exits (or fails to open → it is already gone).
     process::wait_for_process_exit(pid);
     if let Some(d) = &logdir {
-        logline(d, &format!("parent pid {pid} exited — entering restore logic"));
+        logline(
+            d,
+            &format!("parent pid {pid} exited — entering restore logic"),
+        );
     }
 
     // The taskbar restore never waits on the icon logic below: a hidden taskbar is the more
@@ -101,10 +108,16 @@ fn restore_hidden_taskbars(config_dir: &std::path::Path, parent_pid: u32) {
             );
             if state.host_pid == parent_pid && state.pending_restore && dead {
                 let restored = taskbar_hide::restore_records(&state.windows);
-                logline(config_dir, &format!("restore_records → {restored} window(s) shown"));
+                logline(
+                    config_dir,
+                    &format!("restore_records → {restored} window(s) shown"),
+                );
                 taskbar_hide::clear_state(config_dir);
             } else {
-                logline(config_dir, "taskbar restore: validation rejected — leaving state");
+                logline(
+                    config_dir,
+                    "taskbar restore: validation rejected — leaving state",
+                );
             }
         }
         Err(e) => {
