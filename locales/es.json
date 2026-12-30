@@ -603,6 +603,7 @@
     "从其他栅栏复制设置": "Copiar la configuración de otro grupo",
     "复制外观和布局设置；名称、内容和排序规则保持不变": "Copia la apariencia y el diseño; el nombre, el contenido y las reglas de ordenación no cambian",
     "复制设置的来源栅栏": "Grupo del que copiar la configuración",
+    "无法加载时钟预览": "No se pudo cargar la vista previa del reloj",
     "确认": "Confirmar",
     "已复制“{0}”的设置": "Configuración de «{0}» copiada",
     "设置桌面背景": "Elegir fondo de escritorio",
