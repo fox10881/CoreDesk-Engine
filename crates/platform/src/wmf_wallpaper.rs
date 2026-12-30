@@ -776,6 +776,47 @@ unsafe fn copy_locked_frame(
     }
 }
 
+#[inline]
+fn yuv_to_bgra(y: u8, u: u8, v: u8) -> [u8; 4] {
+    let d = 298 * (y as i32 - 16);
+    let u = u as i32 - 128;
+    let v = v as i32 - 128;
+    [
+        ((d + 516 * u + 128) >> 8).clamp(0, 255) as u8,
+        ((d - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8,
+        ((d + 409 * v + 128) >> 8).clamp(0, 255) as u8,
+        255,
+    ]
+}
+
+/// Sample exactly the pixels selected by scale_cover_bgra, converting only those
+/// pixels. A 4K source would otherwise need a temporary 31.6 MiB BGRA frame.
+fn nv12_thumbnail(planes: &[u8], pitch: usize, w: usize, h: usize) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || (w | h) & 1 != 0 || pitch < w {
+        return None;
+    }
+    let size = pitch.checked_mul(h.checked_add(h / 2)?)?;
+    let (luma, chroma) = planes.get(..size)?.split_at(pitch * h);
+    let (left, top, cw, ch) = cover_crop(
+        w.try_into().ok()?,
+        h.try_into().ok()?,
+        THUMB_W as i32,
+        THUMB_H as i32,
+    );
+    let mut thumb = vec![0; THUMB_W * THUMB_H * 4];
+    for (dy, row) in thumb.chunks_exact_mut(THUMB_W * 4).enumerate() {
+        let y = top as usize + dy * ch as usize / THUMB_H;
+        let ys = &luma[y * pitch..][..w];
+        let uv = &chroma[(y / 2) * pitch..][..w];
+        for (dx, px) in row.chunks_exact_mut(4).enumerate() {
+            let x = left as usize + dx * cw as usize / THUMB_W;
+            let pair = x & !1;
+            px.copy_from_slice(&yuv_to_bgra(ys[x], uv[pair], uv[pair + 1]));
+        }
+    }
+    Some(thumb)
+}
+
 /// Converts an NV12 frame (`pitch`-strided Y plane followed by the interleaved U/V plane at
 /// `pitch * h`) into top-down 32bpp BGRA using BT.601 studio-swing coefficients.
 unsafe fn nv12_to_bgra(planes: *const u8, pitch: usize, w: usize, h: usize, out_bgra: &mut [u8]) {
@@ -790,19 +831,11 @@ unsafe fn nv12_to_bgra(planes: *const u8, pitch: usize, w: usize, h: usize, out_
         while x < w {
             let ux = x & !1;
             // SAFETY: 4:2:0 chroma has (w+1)/2 pairs per row; ux+1 is the last valid index.
-            let (u, v) = unsafe {
-                (
-                    *uv_row.add(ux) as i32 - 128,
-                    *uv_row.add(ux + 1) as i32 - 128,
-                )
-            };
+            let (u, v) = unsafe { (*uv_row.add(ux), *uv_row.add(ux + 1)) };
             // SAFETY: x < w keeps the luma read inside the row.
-            let d = 298 * (unsafe { *y_row.add(x) } as i32 - 16);
+            let y = unsafe { *y_row.add(x) };
             let px = &mut out_row[x * 4..x * 4 + 4];
-            px[0] = ((d + 516 * u + 128) >> 8).clamp(0, 255) as u8;
-            px[1] = ((d - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8;
-            px[2] = ((d + 409 * v + 128) >> 8).clamp(0, 255) as u8;
-            px[3] = 255;
+            px.copy_from_slice(&yuv_to_bgra(y, u, v));
             x += 1;
         }
     }
@@ -2581,27 +2614,44 @@ impl GpuPipeline {
     /// SAFETY: D3D11 copy/map on live resources.
     unsafe fn capture_thumb(&self, tex: &ID3D11Texture2D, slice: u32) -> Option<Vec<u8>> {
         unsafe {
-            self.context
-                .CopySubresourceRegion(&self.staging, 0, 0, 0, 0, tex, slice, None);
+            // Decoder textures can be padded. Copy only the visible rectangle.
+            // A media-type change must never make us read past the staging surface.
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            self.staging.GetDesc(&mut desc);
+            if (desc.Width as usize, desc.Height as usize) != (self.vid_w, self.vid_h) {
+                return None;
+            }
+            let region = crate::wmf_bindings::D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: desc.Width,
+                bottom: desc.Height,
+                back: 1,
+            };
+            self.context.CopySubresourceRegion(
+                &self.staging,
+                0,
+                0,
+                0,
+                0,
+                tex,
+                slice,
+                Some(&region),
+            );
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .ok()
                 .ok()?;
-            let mut nv12_out = vec![0u8; self.vid_w * self.vid_h * 4];
-            nv12_to_bgra(
-                mapped.pData.cast::<u8>(),
-                mapped.RowPitch as usize,
-                self.vid_w,
-                self.vid_h,
-                &mut nv12_out,
-            );
+            let pitch = mapped.RowPitch as usize;
+            // SAFETY: Map succeeded for our NV12 staging texture. Both planes
+            // share RowPitch and the borrow ends before Unmap.
+            let len = pitch * (self.vid_h + self.vid_h / 2);
+            let planes = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
+            let thumb = nv12_thumbnail(planes, pitch, self.vid_w, self.vid_h);
             self.context.Unmap(&self.staging, 0);
-            let mut thumb = Vec::new();
-            scale_cover_bgra(
-                &nv12_out, self.vid_w, self.vid_h, &mut thumb, THUMB_W, THUMB_H,
-            );
-            Some(thumb)
+            thumb
         }
     }
 }
@@ -4111,6 +4161,41 @@ mod tests {
     fn com_thread_guard_succeeds_even_on_sta_threads() {
         let _ole = crate::com::OleGuard::init().unwrap();
         let _guard = ComThreadGuard::init().expect("ComThreadGuard must tolerate STA");
+    }
+
+    #[test]
+    fn nv12_thumbnail_matches_full_conversion_and_cover() {
+        for (w, h, pitch) in [
+            (3840, 2160, 4096),
+            (1080, 1920, 1088),
+            (1920, 804, 1920),
+            (640, 360, 640),
+            (14, 16, 32),
+            (2, 2, 2),
+        ] {
+            let planes: Vec<u8> = (0..pitch * h * 3 / 2)
+                .map(|i| ((i * 171 + i / 11) % 256) as u8)
+                .collect();
+            let mut full = vec![0; w * h * 4];
+            // SAFETY: the test buffer contains h luma and h/2 chroma rows.
+            unsafe { nv12_to_bgra(planes.as_ptr(), pitch, w, h, &mut full) };
+            let mut expected = Vec::new();
+            scale_cover_bgra(&full, w, h, &mut expected, THUMB_W, THUMB_H);
+            let actual = nv12_thumbnail(&planes, pitch, w, h).expect("valid NV12");
+            assert!(
+                actual == expected,
+                "thumbnail mismatch for {w}x{h}, pitch {pitch}"
+            );
+        }
+    }
+
+    #[test]
+    fn nv12_thumbnail_rejects_invalid_layouts() {
+        assert!(nv12_thumbnail(&[0; 5], 2, 2, 2).is_none());
+        assert!(nv12_thumbnail(&[0; 6], 2, 4, 2).is_none());
+        assert!(nv12_thumbnail(&[], 0, 0, 0).is_none());
+        assert!(nv12_thumbnail(&[0; 12], 4, 3, 2).is_none());
+        assert!(nv12_thumbnail(&[], usize::MAX, 2, 2).is_none());
     }
 
     #[test]
