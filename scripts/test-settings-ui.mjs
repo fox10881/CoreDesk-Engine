@@ -70,6 +70,14 @@ function bridge() {
           fetch('/clock-image?id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
             receive({data:{type:'clockPreview', id:message.id, request:message.request, image}}));
         }
+        if (message.type === 'vizPreview') {
+          fetch('/clock-image?dir=' + encodeURIComponent('Visualizer Widget') + '&id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
+            receive({data:{type:'vizPreview', id:message.id, request:message.request, image}}));
+        }
+        if (message.type === 'effectPreview') {
+          fetch('/clock-image?dir=' + encodeURIComponent('Live Effects') + '&ext=json&id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
+            receive({data:{type:'effectPreview', id:message.id, request:message.request, image}}));
+        }
         if (message.type === 'patchSettings') {
           state.settings = structuredClone(message.settings);
           state.locale = state.settings.language === 'system' ? 'en' : state.settings.language;
@@ -1035,9 +1043,10 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === '/clock-image') {
       response.setHeader('Content-Type', 'application/json');
       const id = url.searchParams.get('id') || '';
-      if (!id || /[\\/]/.test(id)) { response.end('null'); return; }
+      const dir = url.searchParams.get('dir') || 'Clock Widget';
+      if (!id || /[\\/]/.test(id) || !['Clock Widget', 'Visualizer Widget', 'Live Effects'].includes(dir)) { response.end('null'); return; }
       try {
-        const bytes = await readFile(new URL('../styles/Clock Widget/' + encodeURIComponent(id) + '.preview.png', import.meta.url));
+        const bytes = await readFile(new URL('../styles/' + dir + '/' + encodeURIComponent(id) + '.preview.png', import.meta.url));
         response.end(JSON.stringify('data:image/png;base64,' + bytes.toString('base64')));
       } catch { response.end('null'); }
       return;
