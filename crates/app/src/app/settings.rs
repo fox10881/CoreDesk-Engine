@@ -1900,10 +1900,15 @@ impl App {
             // Gallery photo lookup — one handler per widget family, same
             // wire shape; the response echoes the request's type so the
             // page's pickers never cross wires.
-            Some(kind @ ("clockPreview" | "vizPreview" | "effectPreview" | "taskbarPreview" | "startMenuPreview" | "notifCenterPreview")) => {
-                if let (Some(id), Some(request), Some(host)) =
-                    (v["id"].as_str(), v["request"].as_u64(), self.settings.as_ref())
-                {
+            Some(
+                kind @ ("clockPreview" | "vizPreview" | "effectPreview" | "taskbarPreview"
+                | "startMenuPreview" | "notifCenterPreview"),
+            ) => {
+                if let (Some(id), Some(request), Some(host)) = (
+                    v["id"].as_str(),
+                    v["request"].as_u64(),
+                    self.settings.as_ref(),
+                ) {
                     use coredesk_core::styles_fs as sfs;
                     let (dir, ext) = match kind {
                         "vizPreview" => (sfs::VISUALIZER_WIDGET_DIR, "html"),
@@ -1914,11 +1919,13 @@ impl App {
                         _ => (sfs::CLOCK_WIDGET_DIR, "html"),
                     };
                     let image = crate::widget_doc::style_thumbnail(dir, id, ext);
-                    host.post_json(&serde_json::json!({
-                        "type": kind, "id": id,
-                        "request": request, "image": image,
-                    }).to_string());
-
+                    host.post_json(
+                        &serde_json::json!({
+                            "type": kind, "id": id,
+                            "request": request, "image": image,
+                        })
+                        .to_string(),
+                    );
                 }
             }
             // The clock widget page is live: arm its design, then reveal.
@@ -3881,7 +3888,9 @@ impl App {
             }
             if category == sfs::CLOCK_WIDGET_DIR {
                 let thumbnail = path.with_extension("preview.png");
-                if thumbnail.is_file() { files.push(thumbnail); }
+                if thumbnail.is_file() {
+                    files.push(thumbnail);
+                }
             }
             for file in files {
                 let Some(leaf) = file.file_name().and_then(|n| n.to_str()) else {

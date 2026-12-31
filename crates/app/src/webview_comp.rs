@@ -467,7 +467,8 @@ pub struct IWv2_Vtbl {
     AddScriptToExecuteOnDocumentCreated: unsafe extern "system" fn(CF, PCWSTR, CF) -> HRESULT,
     RemoveScriptToExecuteOnDocumentCreated: usize,
     ExecuteScript: usize,
-    CapturePreview: unsafe extern "system" fn(CF, i32, CF, *const IWv2CapturePreviewCompleted) -> HRESULT,
+    CapturePreview:
+        unsafe extern "system" fn(CF, i32, CF, *const IWv2CapturePreviewCompleted) -> HRESULT,
     Reload: usize,
     PostWebMessageAsJson: unsafe extern "system" fn(CF, PCWSTR) -> HRESULT,
     PostWebMessageAsString: usize,
@@ -874,9 +875,9 @@ impl IMemoryStream_Impl for MemoryStream_Impl {
         let len = self.buf.borrow().len() as i64;
         let cur = self.pos.get() as i64;
         let base = match origin {
-            0 => 0,        // STREAM_SEEK_SET
-            1 => cur,      // STREAM_SEEK_CUR
-            2 => len,      // STREAM_SEEK_END
+            0 => 0,   // STREAM_SEEK_SET
+            1 => cur, // STREAM_SEEK_CUR
+            2 => len, // STREAM_SEEK_END
             _ => return Err(windows_core::Error::from_hresult(HRESULT(-2147024809))),
         };
         let next = base.saturating_add(move_);
@@ -890,7 +891,9 @@ impl IMemoryStream_Impl for MemoryStream_Impl {
         Ok(())
     }
     fn SetSize(&self, size: u64) -> Result<()> {
-        self.buf.borrow_mut().resize(size.min(usize::MAX as u64) as usize, 0);
+        self.buf
+            .borrow_mut()
+            .resize(size.min(usize::MAX as u64) as usize, 0);
         if self.pos.get() > size {
             self.pos.set(size);
         }
@@ -983,7 +986,10 @@ pub trait IWv2CapturePreviewCompleted_Impl: windows_core::IUnknownImpl {
 }
 impl IWv2CapturePreviewCompleted_Vtbl {
     pub const fn new<Identity: IWv2CapturePreviewCompleted_Impl, const OFFSET: isize>() -> Self {
-        unsafe extern "system" fn Invoke<Identity: IWv2CapturePreviewCompleted_Impl, const OFFSET: isize>(
+        unsafe extern "system" fn Invoke<
+            Identity: IWv2CapturePreviewCompleted_Impl,
+            const OFFSET: isize,
+        >(
             this: CF,
             errorcode: HRESULT,
         ) -> HRESULT {
@@ -2105,18 +2111,19 @@ impl CompWebview {
         let (stream_impl, buf) = MemoryStream::new();
         let stream: IMemoryStream = stream_impl.into();
         let raw = Interface::as_raw(&stream) as CF;
-        let done: IWv2CapturePreviewCompleted = CapturePreviewCompleted(Cell::new(Some(
-            Box::new(move |outcome| {
+        let done: IWv2CapturePreviewCompleted =
+            CapturePreviewCompleted(Cell::new(Some(Box::new(move |outcome| {
                 // The stream reference inside this closure dies here — after
                 // the runtime's final write, so the bytes are settled.
                 let _stream = stream;
                 on_done(outcome.map(|()| buf.borrow().clone()));
-            }),
-        )))
-        .into();
+            }))))
+            .into();
         unsafe {
-            self.webview
-                .CapturePreview(raw, Interface::as_raw(&done) as *const IWv2CapturePreviewCompleted)?;
+            self.webview.CapturePreview(
+                raw,
+                Interface::as_raw(&done) as *const IWv2CapturePreviewCompleted,
+            )?;
         }
         // The runtime addref'd the handler for the async window (same contract
         // the creation handlers rely on); our local reference returns to the

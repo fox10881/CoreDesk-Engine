@@ -121,12 +121,10 @@ pub(crate) fn widget_message_allowed(json: &str, allowed: &[&str]) -> bool {
 pub(crate) fn build_capture_document(category: &str, id: &str) -> Option<String> {
     let is_viz = category == coredesk_core::styles_fs::VISUALIZER_WIDGET_DIR;
     let file = coredesk_core::styles_fs::load_widget_document(category, id)?;
-    let stripped = file
-        .replace("<!-- COREDESK_LOCALE -->", "")
-        .replace(
-            "<script src=\"i18n.js\"></script>",
-            &format!("<script>{I18N_JS}</script>"),
-        );
+    let stripped = file.replace("<!-- COREDESK_LOCALE -->", "").replace(
+        "<script src=\"i18n.js\"></script>",
+        &format!("<script>{I18N_JS}</script>"),
+    );
     Some(inject_csp(stripped, is_viz))
 }
 
@@ -137,11 +135,20 @@ pub(crate) fn style_thumbnail(dir: &str, id: &str, ext: &str) -> Option<String> 
     let path = coredesk_core::styles_fs::resolve_path_ext(
         &coredesk_core::styles_fs::factory_styles_root(),
         coredesk_core::styles_fs::user_styles_root().as_deref(),
-        dir, id, ext,
-    )?.with_extension("preview.png");
-    if std::fs::metadata(&path).ok()?.len() > 2 * 1024 * 1024 { return None; }
+        dir,
+        id,
+        ext,
+    )?
+    .with_extension("preview.png");
+    if std::fs::metadata(&path).ok()?.len() > 2 * 1024 * 1024 {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }
-    Some(format!("data:image/png;base64,{}", coredesk_core::base64::encode(&bytes)))
-
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(format!(
+        "data:image/png;base64,{}",
+        coredesk_core::base64::encode(&bytes)
+    ))
 }

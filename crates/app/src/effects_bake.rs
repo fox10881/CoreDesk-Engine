@@ -20,8 +20,8 @@ use crate::effects_engine::{Effect, Engine, FxCache, LiveParams};
 use crate::visualizer_engine::SpectrumSnapshot;
 use coredesk_core::png_anim::Frame;
 use coredesk_core::styles_fs as sfs;
-use std::sync::{Arc, RwLock};
 use coredesk_render::GpuDevice;
+use std::sync::{Arc, RwLock};
 
 /// Bake viewport — matches the visualizer's wide letterbox so the gallery
 /// tiles read consistently across families.
@@ -62,7 +62,9 @@ impl EffectBaker {
     pub fn bake(&mut self, id: &str) -> windows_core::Result<usize> {
         let base = coredesk_core::resolve_effect_base(id);
         let Some(effect) = Effect::from_id(&base) else {
-            return Err(windows_core::Error::from_hresult(windows_core::HRESULT(-2147024809)  /* E_INVALIDARG */));
+            return Err(windows_core::Error::from_hresult(
+                windows_core::HRESULT(-2147024809), /* E_INVALIDARG */
+            ));
         };
         let params = coredesk_core::effect_preset_params(id).unwrap_or_default();
         let lp = LiveParams::from_params(&params);
@@ -104,12 +106,16 @@ impl EffectBaker {
         }
         let png = coredesk_core::png_anim::encode_apng(&frames, FRAME_DELAY_NUM, FRAME_DELAY_DEN)
             .map_err(|e| {
-                tracing::warn!(error = %e, "effects bake: APNG encode failed");
-                windows_core::Error::from_hresult(windows_core::HRESULT(-2147024809)  /* E_INVALIDARG */)
-            })?;
+            tracing::warn!(error = %e, "effects bake: APNG encode failed");
+            windows_core::Error::from_hresult(
+                windows_core::HRESULT(-2147024809), /* E_INVALIDARG */
+            )
+        })?;
 
         let Some(root) = sfs::user_styles_root() else {
-            return Err(windows_core::Error::from_hresult(windows_core::HRESULT(-2147024809)  /* E_INVALIDARG */));
+            return Err(windows_core::Error::from_hresult(
+                windows_core::HRESULT(-2147024809), /* E_INVALIDARG */
+            ));
         };
         let dest = root
             .join(sfs::LIVE_EFFECTS_DIR)
@@ -117,7 +123,9 @@ impl EffectBaker {
             .with_extension("preview.png");
         std::fs::write(&dest, &png).map_err(|e| {
             tracing::warn!(error = %e, "effects bake: write failed");
-            windows_core::Error::from_hresult(windows_core::HRESULT(-2147024891)  /* E_ACCESSDENIED */)
+            windows_core::Error::from_hresult(
+                windows_core::HRESULT(-2147024891), /* E_ACCESSDENIED */
+            )
         })?;
         Ok(png.len())
     }
@@ -236,7 +244,12 @@ fn lerp3(a: (u8, u8, u8), b: (u8, u8, u8), k: f32) -> (u8, u8, u8) {
 fn composite_over_backdrop(fx_bgra: &[u8], backdrop: &[[u8; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(fx_bgra.len());
     for (i, chunk) in fx_bgra.chunks_exact(4).enumerate() {
-        let (fb, fg, fr, fa) = (chunk[0] as u32, chunk[1] as u32, chunk[2] as u32, chunk[3] as u32);
+        let (fb, fg, fr, fa) = (
+            chunk[0] as u32,
+            chunk[1] as u32,
+            chunk[2] as u32,
+            chunk[3] as u32,
+        );
         let bg = backdrop.get(i).copied().unwrap_or([0, 0, 0, 255]);
         let inv = 255 - fa;
         // premul-over: out = fx + bg * (1 - fxA), all in premultiplied space;
@@ -262,7 +275,10 @@ pub fn scan_missing() -> Vec<String> {
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -322,7 +338,6 @@ pub fn bake_missing() -> Vec<String> {
     }
     done
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -30,7 +30,9 @@
 use crate::settings_host::WebEnvironment;
 use crate::webview_comp::CompWebview;
 use crate::widget_doc;
-use coredesk_platform::window::{ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style};
+use coredesk_platform::window::{
+    ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
+};
 use coredesk_platform::{HWND, msg};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -214,7 +216,10 @@ impl WidgetCaptureSweep {
     pub fn enqueue(&mut self, kind: CaptureKind, id: &str) {
         let key = format!("{}:{id}", matches!(kind, CaptureKind::Visualizer) as u8);
         if self.attempted.contains(&key)
-            || self.job.as_ref().is_some_and(|j| j.id == id && j.kind == kind)
+            || self
+                .job
+                .as_ref()
+                .is_some_and(|j| j.id == id && j.kind == kind)
             || self.pending.iter().any(|(k, p)| p == id && *k == kind)
         {
             return;
@@ -242,7 +247,10 @@ impl WidgetCaptureSweep {
             };
             for entry in rd.flatten() {
                 let path = entry.path();
-                if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) {
+                if !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("html"))
+                {
                     continue;
                 }
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -565,7 +573,9 @@ impl WidgetCaptureSweep {
         };
         match result {
             Ok(bytes) => self.save_preview(&bytes),
-            Err(e) => tracing::warn!(id = %job.id, error = %e, "widget capture: APNG assembly failed"),
+            Err(e) => {
+                tracing::warn!(id = %job.id, error = %e, "widget capture: APNG assembly failed")
+            }
         }
         self.finish_job();
     }
@@ -593,8 +603,12 @@ impl WidgetCaptureSweep {
             .join(format!("{}.html", job.id))
             .with_extension("preview.png");
         match std::fs::write(&dest, bytes) {
-            Ok(()) => tracing::info!(id = %job.id, bytes = bytes.len(), dest = %dest.display(), "widget capture: preview written"),
-            Err(e) => tracing::warn!(id = %job.id, error = %e, "widget capture: preview write failed"),
+            Ok(()) => {
+                tracing::info!(id = %job.id, bytes = bytes.len(), dest = %dest.display(), "widget capture: preview written")
+            }
+            Err(e) => {
+                tracing::warn!(id = %job.id, error = %e, "widget capture: preview write failed")
+            }
         }
     }
 
