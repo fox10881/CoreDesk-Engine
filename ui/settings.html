@@ -419,7 +419,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   [dir=rtl] .toggle.on::after { transform: translateX(-20px); }
   [dir=rtl] .toggle:not([aria-disabled=true]):hover::after { right: 2px; }
   [dir=rtl] .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(-17px); }
-  #clockStyleSel, #visualizerStyleSel { display:none; }
+  #clockStyleSel, #visualizerStyleSel, #desktopEffectSel { display:none; }
   .style-picker { color:var(--text); background:#161c28; border:1px solid var(--card-stroke); border-radius:22px; padding:24px; width:980px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
   html.light .style-picker { background:#f4f6fa; }
   .style-picker::backdrop { background:#0009; }
@@ -501,7 +501,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE945;</span><div><div class="t">桌面动态效果</div><div class="s">原生 Direct2D 粒子与天气引擎 — 零 WebView2 开销；窗口最大化或进入游戏时自动暂停至零占用</div></div></div>
-          <select id="desktopEffectSel" data-bind="desktopEffect" data-str></select></div>
+          <select id="desktopEffectSel" data-bind="desktopEffect" data-str hidden></select><button type="button" id="fxPickerOpen" aria-haspopup="dialog"></button></div>
         <div class="card child"><div class="l"><div><div class="t">效果强度</div><div class="s">粒子数量密度，10% – 100%</div></div></div>
           <div class="sliderctl"><input type="range" id="desktopEffectIntensity" min="10" max="100" step="5"><span class="sliderval" id="desktopEffectIntensityVal"></span></div></div>
       </div>
@@ -794,6 +794,13 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     <div id="vizPickerChoices" class="style-picker-choices" role="group" aria-labelledby="vizPickerTitle"></div>
   </div>
   <div class="modal-actions"><button type="button" id="vizPickerCancel">取消</button><button type="button" class="accent" id="vizPickerConfirm">确认</button></div>
+</dialog>
+<dialog id="fxPicker" class="style-picker" aria-labelledby="fxPickerTitle">
+  <div class="t" id="fxPickerTitle">桌面动态效果</div>
+  <div class="clock-picker-body">
+    <div id="fxPickerChoices" class="style-picker-choices" role="group" aria-labelledby="fxPickerTitle"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="fxPickerCancel">取消</button><button type="button" class="accent" id="fxPickerConfirm">确认</button></div>
 </dialog>
 <div class="modal-veil" id="themeSwitchVeil" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tswTitle" aria-describedby="tswText">
@@ -1296,8 +1303,15 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     previewType: 'vizPreview', errorText: '无法加载可视化预览',
     afterCommit: () => renderVisualizerStyles(),
   });
+  const fxGallery = makeStylePicker({
+    picker: 'fxPicker', select: 'desktopEffectSel', open: 'fxPickerOpen',
+    confirm: 'fxPickerConfirm', cancel: 'fxPickerCancel', choices: 'fxPickerChoices',
+    previewType: 'effectPreview', errorText: '无法加载效果预览',
+    afterCommit: () => renderDesktopEffects(),
+  });
   function receiveClockPreview(m) { clockGallery.receive(m); }
   function receiveVizPreview(m) { vizGallery.receive(m); }
+  function receiveEffectPreview(m) { fxGallery.receive(m); }
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same
   // id = file stem = English name rule (`Styles\Visualizer Widget\<id>.html`).
@@ -1400,6 +1414,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     // Reassign after the rebuild — a .value set before the options existed
     // leaves the select displaying index 0 ("none") while state says otherwise.
     sel.value = String(state.settings.desktopEffect ?? 'none');
+    fxGallery.syncLabel();
   }
   function bindDesktopEffectIntensity() {
     const rng = document.getElementById('desktopEffectIntensity'), val = document.getElementById('desktopEffectIntensityVal');
@@ -2276,6 +2291,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     const m = e.data;
     if (m.type === 'clockPreview') { receiveClockPreview(m); return; }
     if (m.type === 'vizPreview') { receiveVizPreview(m); return; }
+    if (m.type === 'effectPreview') { receiveEffectPreview(m); return; }
     if (m.type === 'state') {
       // A refused shortcut's message goes once the shortcut or Peek's switch changes (the CLI,
       // the switch on this page).
