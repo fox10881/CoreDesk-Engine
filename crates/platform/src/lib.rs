@@ -105,6 +105,7 @@ pub mod notification_center;
 pub mod paint;
 pub mod perf_probe;
 pub mod pipe;
+pub mod power;
 pub mod process;
 pub mod quicklook;
 pub mod rawinput;
