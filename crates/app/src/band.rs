@@ -19,7 +19,7 @@
 //! lists (M4). The empty center/right areas are honest blank bar.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use coredesk_core::band_style::{BandStyle, Material};
@@ -61,10 +61,6 @@ const FALLBACK_HEIGHT_DIP: f32 = 48.0;
 const CLOCK_WIDTH_DIP: f32 = 78.0;
 /// Padding between the clock text and the screen edge.
 const CLOCK_MARGIN_DIP: f32 = 10.0;
-/// A task button's width in DIPs — room for the icon and a readable title
-/// fragment; the strip clips what does not fit rather than shrinking buttons
-/// into noise (overflow UX is M4 work).
-const TASK_BTN_WIDTH_DIP: f32 = 170.0;
 /// Gap between task buttons in DIPs.
 const TASK_BTN_GAP_DIP: f32 = 4.0;
 /// Task icon edge in DIPs.
@@ -149,6 +145,75 @@ struct Pin {
     key: String,
 }
 
+/// `%APPDATA%\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar` —
+/// Explorer's own pin store. The band shows what the user already pinned from day one,
+/// alphabetically by link name: the taskbar's visual order lives in an undocumented
+/// registry blob, so the band's own drag-reorder is the ordering of record.
+fn taskbar_pins_dir() -> Option<PathBuf> {
+    coredesk_platform::shell::roaming_appdata().map(|roaming| {
+        roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+    })
+}
+
+/// FNV-1a over the sorted (name, length, mtime) of every `.lnk` in the store — cheap
+/// enough for the track timer, exact enough that a pin/unpin/rename always rebuilds.
+fn pins_signature(dir: &Path) -> u64 {
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            {
+                continue;
+            }
+            let (len, mtime) = entry
+                .metadata()
+                .ok()
+                .and_then(|m| {
+                    let modified = m.modified().ok()?;
+                    let nanos = modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_nanos();
+                    Some((m.len(), nanos))
+                })
+                .unwrap_or((0, 0));
+            entries.push((entry.file_name().to_string_lossy().into_owned(), len, mtime));
+        }
+    }
+    entries.sort();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for (name, len, mtime) in entries {
+        for byte in name
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(len.to_le_bytes())
+            .chain(mtime.to_le_bytes())
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// The sorted `.lnk` set currently in the pin store.
+fn taskbar_pin_links() -> Vec<PathBuf> {
+    let mut links: Vec<PathBuf> = taskbar_pins_dir()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+                .collect()
+        })
+        .unwrap_or_default();
+    links.sort();
+    links
+}
+
 struct Core {
     window: Option<Window>,
     _target: Option<DesktopWindowTarget>,
@@ -173,6 +238,12 @@ struct Core {
     hidden: Option<coredesk_platform::taskbar_hide::HiddenTaskbars>,
     preview: bool,
     pins: Vec<Pin>,
+    /// Fingerprint of the pin store's `.lnk` set at the last scan (`None`:
+    /// never scanned — the first track tick always scans). Pins rebuild only
+    /// when the set on disk actually changes.
+    pins_sig: Option<u64>,
+    /// Track-tick counter throttling the pin-store re-scan.
+    pin_scan: u32,
     task_page: usize,
     button_order: Vec<ButtonId>,
     preview_regions: Vec<RECT>,
@@ -240,6 +311,8 @@ impl BandHost {
                 hidden: None,
                 preview: false,
                 pins: Vec::new(),
+                pins_sig: None,
+                pin_scan: 0,
                 task_page: 0,
                 button_order: Vec::new(),
                 preview_regions: Vec::new(),
@@ -291,22 +364,9 @@ impl BandHost {
     ) -> Result<()> {
         self.open_surface(style, image, None)?;
         let mut c = self.core.borrow_mut();
-        let size = (TASK_ICON_DIP * c.scale()).round() as u32;
         for link in links {
-            let Ok(img) = coredesk_platform::shell::shell_image(&link, size, true) else {
-                continue;
-            };
-            let key = format!("pin:{}", link.display());
-            let target = coredesk_platform::shell::shortcut_target(&link);
-            c.icons.insert(
-                key.clone(),
-                Some(coredesk_render::Image {
-                    width: img.width,
-                    height: img.height,
-                    bgra: img.bgra,
-                }),
-            );
-            c.pins.push(Pin { link, target, key });
+            let pin = c.pin_from_link(link);
+            c.pins.push(pin);
         }
         c.refresh_tasks();
         c.refresh_status();
@@ -400,7 +460,7 @@ impl BandHost {
                                 return Some(0);
                             }
                             if was != hit {
-                                let entries = c.preview_entries();
+                                let entries = c.button_entries();
                                 let id = |region| {
                                     entries
                                         .iter()
@@ -787,31 +847,6 @@ fn activate(region: Option<Region>, hwnd: HWND, task: Option<(HWND, bool, String
     }
 }
 
-// Only painted buttons may receive input, even with many open windows.
-fn task_slots(start: f32, end: f32, count: usize) -> impl Iterator<Item = (usize, f32)> {
-    (0..count)
-        .map(move |i| {
-            (
-                i,
-                start + TASK_BTN_GAP_DIP + i as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP),
-            )
-        })
-        .take_while(move |(_, x)| x + TASK_BTN_WIDTH_DIP <= end)
-}
-
-#[test]
-fn crowded_band_reserves_tray_and_status_before_assigning_tasks() {
-    let end = 1280.0
-        - CLOCK_WIDTH_DIP
-        - TRAY_CLOCK_PAD_DIP
-        - 2.0 * (STATUS_ICON_DIP + STATUS_GAP_DIP)
-        - TRAY_CLUSTER_PAD_DIP
-        - 3.0 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
-    assert_eq!(task_slots(48.0, end, 20).count(), 5);
-    assert_eq!(task_slots(48.0, 222.0, 1).count(), 1);
-    assert_eq!(task_slots(48.0, 221.0, 1).count(), 0);
-}
-
 // Reserve the last slot for cycling only if the strip actually overflows.
 fn task_page(mut entries: Vec<Region>, capacity: usize, requested: usize) -> Vec<Region> {
     if entries.len() <= capacity || capacity < 2 {
@@ -911,7 +946,7 @@ impl Core {
         (tray, cluster, tray_right - strip)
     }
 
-    fn preview_entries(&self) -> Vec<(ButtonId, Region)> {
+    fn button_entries(&self) -> Vec<(ButtonId, Region)> {
         let mut entries = Vec::new();
         for (i, pin) in self.pins.iter().enumerate() {
             let running = pin.target.as_ref().and_then(|target| {
@@ -943,16 +978,13 @@ impl Core {
         entries
     }
 
-    // Keep launchers and running windows in one shared paint/input layout.
+    // Keep launchers and running windows in one shared paint/input layout —
+    // one pipeline for preview and production alike: pinned launchers merge
+    // with their running windows into single buttons, centered like the
+    // shell's own strip, paging when the strip overflows.
     fn buttons(&self, width: f32, end: f32) -> (f32, f32, Vec<(Region, f32)>) {
         let start = self.style.start_width;
-        if !self.preview {
-            let buttons = task_slots(start, end, self.tasks.len())
-                .map(|(i, x)| (Region::Task(i), x))
-                .collect();
-            return (0.0, TASK_BTN_WIDTH_DIP, buttons);
-        }
-        let entries = self.preview_entries().into_iter().map(|(_, r)| r).collect();
+        let entries = self.button_entries().into_iter().map(|(_, r)| r).collect();
         let step = 46.0;
         let capacity = ((end - start).max(0.0) / step) as usize;
         let entries = task_page(entries, capacity, self.task_page);
@@ -1185,7 +1217,7 @@ impl Core {
                     _ => continue,
                 };
                 let active = task.is_some_and(|t| t.hwnd == foreground && !t.minimized);
-                if preview {
+                {
                     let [r, g, b] = if active { style.active } else { style.overlay };
                     if let Ok(fill) = s.create_solid_brush(ColorF::new(
                         r as f32 / 255.0,
@@ -1227,36 +1259,14 @@ impl Core {
                         } else {
                             (box_dp * ar, box_dp)
                         };
-                        let ix = bx + if preview { (button_w - iw) / 2.0 } else { 8.0 };
+                        let ix = bx + (button_w - iw) / 2.0;
                         let iy = (h - ih) / 2.0;
-                        let alpha = if !preview && task.is_some_and(|t| t.minimized) {
+                        let alpha = if task.is_some_and(|t| t.minimized) {
                             0.55
                         } else {
                             1.0
                         };
                         s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), alpha);
-                    }
-                }
-                if !preview && let (Some(t), Some(fmt)) = (task, title_fmt.as_ref()) {
-                    let tx = bx + 8.0 + TASK_ICON_DIP + 6.0;
-                    // Vertically centred single line — the layout box hugs the text height.
-                    let tl = TextLayout::new(&t.title, fmt, button_w, h)
-                        .map(|l| l.metrics().height)
-                        .unwrap_or(14.0);
-                    let ty = ((h - tl) / 2.0).max(0.0);
-                    let tr = Rect::new(tx, ty, bx + button_w - 6.0, ty + tl);
-                    let alpha = if !preview && task.is_some_and(|t| t.minimized) {
-                        0.55
-                    } else {
-                        1.0
-                    };
-                    let ink = if style.ink_light {
-                        ColorF::new(0.96, 0.97, 0.98, alpha)
-                    } else {
-                        ColorF::new(0.08, 0.09, 0.11, alpha)
-                    };
-                    if let Ok(tb) = s.create_solid_brush(ink) {
-                        s.draw_text(&t.title, fmt, &tr, &tb);
                     }
                 }
             }
@@ -1351,6 +1361,54 @@ impl Core {
             }
             Err(e) => tracing::warn!(error = %e, "band: draw failed"),
         }
+    }
+
+    /// One pin-store entry as a band pin: shortcut target (for merging with a
+    /// running task) plus a decoded icon cached under the pin's key — decode
+    /// failures keep the pin, falling back to the placeholder paint.
+    fn pin_from_link(&mut self, link: PathBuf) -> Pin {
+        let key = format!("pin:{}", link.display());
+        if !self.icons.contains_key(&key) {
+            let size = (TASK_ICON_DIP * self.scale()).round().max(16.0) as u32;
+            let decoded = coredesk_platform::shell::shell_image(&link, size, true)
+                .ok()
+                .map(|img| coredesk_render::Image {
+                    width: img.width,
+                    height: img.height,
+                    bgra: img.bgra,
+                });
+            self.icons.insert(key.clone(), decoded);
+        }
+        let target = coredesk_platform::shell::shortcut_target(&link);
+        Pin { link, target, key }
+    }
+
+    /// The production pins' feed: re-scan the store every fourth track tick
+    /// (two seconds — pin changes are rare and user-paced), rebuild only when
+    /// the fingerprint moved. Preview pins are the caller's fixed input and
+    /// never re-scanned.
+    fn refresh_pins(&mut self) {
+        if self.preview {
+            return;
+        }
+        self.pin_scan = self.pin_scan.wrapping_add(1);
+        if self.pins_sig.is_some() && !self.pin_scan.is_multiple_of(4) {
+            return;
+        }
+        let Some(dir) = taskbar_pins_dir() else {
+            return;
+        };
+        let sig = pins_signature(&dir);
+        if self.pins_sig == Some(sig) {
+            return;
+        }
+        self.pins_sig = Some(sig);
+        let links = taskbar_pin_links();
+        let pins: Vec<Pin> = links
+            .into_iter()
+            .map(|link| self.pin_from_link(link))
+            .collect();
+        self.pins = pins;
     }
 
     /// The middle strip's feed: re-enumerate, keep the order stable (a task
@@ -1506,6 +1564,7 @@ impl Core {
         {
             return;
         }
+        self.refresh_pins();
         self.refresh_tasks();
         self.refresh_tray();
         self.refresh_status();
