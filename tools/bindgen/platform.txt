@@ -150,6 +150,7 @@
     WM_RBUTTONDOWN
     WM_RBUTTONUP
     WM_MBUTTONDOWN
+    WM_MBUTTONUP
     WM_NCLBUTTONDOWN
     WM_NCLBUTTONDBLCLK
     WM_NCRBUTTONUP
@@ -291,6 +292,16 @@
     DwmExtendFrameIntoClientArea
     DwmIsCompositionEnabled
     DwmFlush
+    DwmRegisterThumbnail
+    DwmUnregisterThumbnail
+    DwmUpdateThumbnailProperties
+    DwmQueryThumbnailSourceSize
+    DWM_THUMBNAIL_PROPERTIES
+    HTHUMBNAIL
+    DWM_TNP_RECTDESTINATION
+    DWM_TNP_VISIBLE
+    DWM_TNP_OPACITY
+    DWM_TNP_SOURCECLIENTAREAONLY
     LoadLibraryExW
     LOAD_LIBRARY_SEARCH_SYSTEM32
     WAIT_FAILED

@@ -258,22 +258,16 @@ impl LiveThumbnail {
     /// Registers `source` for live rendering inside `destination`. `None`
     /// when DWM refuses (source cloaked or gone, composition disabled).
     pub fn register(destination: HWND, source: HWND) -> Option<Self> {
-        let mut id: HTHUMBNAIL = 0;
-        // SAFETY: plain FFI call; `id` outlives the call.
-        unsafe { DwmRegisterThumbnail(destination, source, &mut id) }
-            .ok()
-            .ok()?;
-        (id != 0).then_some(Self { id })
+        // SAFETY: plain FFI call.
+        let id = unsafe { DwmRegisterThumbnail(destination, source) }.ok()?;
+        Some(Self { id })
     }
 
     /// The source window's full content size — the aspect ratio the
     /// destination rectangle should keep to avoid distortion.
     pub fn source_size(&self) -> Option<(i32, i32)> {
-        let mut size = SIZE::default();
-        // SAFETY: plain FFI call; `size` outlives the call.
-        unsafe { DwmQueryThumbnailSourceSize(self.id, &mut size) }
-            .ok()
-            .ok()?;
+        // SAFETY: plain FFI call.
+        let size = unsafe { DwmQueryThumbnailSourceSize(self.id) }.ok()?;
         (size.cx > 0 && size.cy > 0).then_some((size.cx, size.cy))
     }
 
@@ -282,10 +276,10 @@ impl LiveThumbnail {
     /// frame's title bar never leaks into the preview).
     pub fn show_in(&self, dest: RECT) {
         let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_RECTDESTINATION
+            dwFlags: (DWM_TNP_RECTDESTINATION
                 | DWM_TNP_VISIBLE
                 | DWM_TNP_OPACITY
-                | DWM_TNP_SOURCECLIENTAREAONLY,
+                | DWM_TNP_SOURCECLIENTAREAONLY) as u32,
             rcDestination: dest,
             rcSource: RECT::default(),
             opacity: 255,
@@ -301,7 +295,7 @@ impl LiveThumbnail {
     /// Hides the content without dropping the registration.
     pub fn conceal(&self) {
         let props = DWM_THUMBNAIL_PROPERTIES {
-            dwFlags: DWM_TNP_VISIBLE,
+            dwFlags: DWM_TNP_VISIBLE as u32,
             rcDestination: RECT::default(),
             rcSource: RECT::default(),
             opacity: 0,

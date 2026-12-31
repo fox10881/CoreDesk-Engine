@@ -534,54 +534,6 @@ pub unsafe fn DwmExtendFrameIntoClientArea(
     windows_core::link!("dwmapi.dll" "system" fn DwmExtendFrameIntoClientArea(hwnd : HWND, pmarinset : *const MARGINS) -> windows_core::HRESULT);
     unsafe { DwmExtendFrameIntoClientArea(hwnd, pmarinset) }
 }
-pub type HTHUMBNAIL = isize;
-
-pub const DWM_TNP_RECTDESTINATION: u32 = 0x1;
-pub const DWM_TNP_OPACITY: u32 = 0x4;
-pub const DWM_TNP_VISIBLE: u32 = 0x8;
-pub const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct DWM_THUMBNAIL_PROPERTIES {
-    pub dwFlags: u32,
-    pub rcDestination: RECT,
-    pub rcSource: RECT,
-    pub opacity: u8,
-    pub fVisible: windows_core::BOOL,
-    pub fSourceClientAreaOnly: windows_core::BOOL,
-}
-
-#[inline]
-pub unsafe fn DwmRegisterThumbnail(
-    hwnddestination: HWND,
-    hwndsource: HWND,
-    pthumbnailid: *mut HTHUMBNAIL,
-) -> windows_core::HRESULT {
-    windows_core::link!("dwmapi.dll" "system" fn DwmRegisterThumbnail(hwnddestination : HWND, hwndsource : HWND, pthumbnailid : *mut HTHUMBNAIL) -> windows_core::HRESULT);
-    unsafe { DwmRegisterThumbnail(hwnddestination, hwndsource, pthumbnailid) }
-}
-#[inline]
-pub unsafe fn DwmUnregisterThumbnail(hthumbnailid: HTHUMBNAIL) -> windows_core::HRESULT {
-    windows_core::link!("dwmapi.dll" "system" fn DwmUnregisterThumbnail(hthumbnailid : HTHUMBNAIL) -> windows_core::HRESULT);
-    unsafe { DwmUnregisterThumbnail(hthumbnailid) }
-}
-#[inline]
-pub unsafe fn DwmUpdateThumbnailProperties(
-    hthumbnailid: HTHUMBNAIL,
-    ptnproperties: *const DWM_THUMBNAIL_PROPERTIES,
-) -> windows_core::HRESULT {
-    windows_core::link!("dwmapi.dll" "system" fn DwmUpdateThumbnailProperties(hthumbnailid : HTHUMBNAIL, ptnproperties : *const DWM_THUMBNAIL_PROPERTIES) -> windows_core::HRESULT);
-    unsafe { DwmUpdateThumbnailProperties(hthumbnailid, ptnproperties) }
-}
-#[inline]
-pub unsafe fn DwmQueryThumbnailSourceSize(
-    hthumbnailid: HTHUMBNAIL,
-    psize: *mut SIZE,
-) -> windows_core::HRESULT {
-    windows_core::link!("dwmapi.dll" "system" fn DwmQueryThumbnailSourceSize(hthumbnailid : HTHUMBNAIL, psize : *mut SIZE) -> windows_core::HRESULT);
-    unsafe { DwmQueryThumbnailSourceSize(hthumbnailid, psize) }
-}
 #[inline]
 pub unsafe fn DwmFlush() -> windows_core::HRESULT {
     windows_core::link!("dwmapi.dll" "system" fn DwmFlush() -> windows_core::HRESULT);
@@ -606,6 +558,25 @@ pub unsafe fn DwmIsCompositionEnabled() -> windows_core::Result<windows_core::BO
     }
 }
 #[inline]
+pub unsafe fn DwmQueryThumbnailSourceSize(hthumbnail: HTHUMBNAIL) -> windows_core::Result<SIZE> {
+    windows_core::link!("dwmapi.dll" "system" fn DwmQueryThumbnailSourceSize(hthumbnail : HTHUMBNAIL, psize : *mut SIZE) -> windows_core::HRESULT);
+    unsafe {
+        let mut result__ = core::mem::zeroed();
+        DwmQueryThumbnailSourceSize(hthumbnail, &mut result__).map(|| result__)
+    }
+}
+#[inline]
+pub unsafe fn DwmRegisterThumbnail(
+    hwnddestination: HWND,
+    hwndsource: HWND,
+) -> windows_core::Result<HTHUMBNAIL> {
+    windows_core::link!("dwmapi.dll" "system" fn DwmRegisterThumbnail(hwnddestination : HWND, hwndsource : HWND, phthumbnailid : *mut HTHUMBNAIL) -> windows_core::HRESULT);
+    unsafe {
+        let mut result__ = core::mem::zeroed();
+        DwmRegisterThumbnail(hwnddestination, hwndsource, &mut result__).map(|| result__)
+    }
+}
+#[inline]
 pub unsafe fn DwmSetWindowAttribute(
     hwnd: HWND,
     dwattribute: u32,
@@ -614,6 +585,19 @@ pub unsafe fn DwmSetWindowAttribute(
 ) -> windows_core::HRESULT {
     windows_core::link!("dwmapi.dll" "system" fn DwmSetWindowAttribute(hwnd : HWND, dwattribute : u32, pvattribute : *const core::ffi::c_void, cbattribute : u32) -> windows_core::HRESULT);
     unsafe { DwmSetWindowAttribute(hwnd, dwattribute, pvattribute, cbattribute) }
+}
+#[inline]
+pub unsafe fn DwmUnregisterThumbnail(hthumbnailid: HTHUMBNAIL) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmUnregisterThumbnail(hthumbnailid : HTHUMBNAIL) -> windows_core::HRESULT);
+    unsafe { DwmUnregisterThumbnail(hthumbnailid) }
+}
+#[inline]
+pub unsafe fn DwmUpdateThumbnailProperties(
+    hthumbnailid: HTHUMBNAIL,
+    ptnproperties: *const DWM_THUMBNAIL_PROPERTIES,
+) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmUpdateThumbnailProperties(hthumbnailid : HTHUMBNAIL, ptnproperties : *const DWM_THUMBNAIL_PROPERTIES) -> windows_core::HRESULT);
+    unsafe { DwmUpdateThumbnailProperties(hthumbnailid, ptnproperties) }
 }
 #[inline]
 pub unsafe fn EndPaint(hwnd: HWND, lppaint: *const PAINTSTRUCT) -> windows_core::BOOL {
@@ -3636,6 +3620,20 @@ pub const DWMWCP_ROUND: DWM_WINDOW_CORNER_PREFERENCE = 2;
 pub const DWMWCP_ROUNDSMALL: DWM_WINDOW_CORNER_PREFERENCE = 3;
 pub type DWMWINDOWATTRIBUTE = i32;
 pub type DWM_SYSTEMBACKDROP_TYPE = i32;
+#[repr(C, packed(1))]
+#[derive(Clone, Copy, Default)]
+pub struct DWM_THUMBNAIL_PROPERTIES {
+    pub dwFlags: u32,
+    pub rcDestination: RECT,
+    pub rcSource: RECT,
+    pub opacity: u8,
+    pub fVisible: windows_core::BOOL,
+    pub fSourceClientAreaOnly: windows_core::BOOL,
+}
+pub const DWM_TNP_OPACITY: i32 = 4;
+pub const DWM_TNP_RECTDESTINATION: i32 = 1;
+pub const DWM_TNP_SOURCECLIENTAREAONLY: i32 = 16;
+pub const DWM_TNP_VISIBLE: i32 = 8;
 pub type DWM_WINDOW_CORNER_PREFERENCE = i32;
 pub const DWPOS_CENTER: DESKTOP_WALLPAPER_POSITION = 0;
 pub const DWPOS_FILL: DESKTOP_WALLPAPER_POSITION = 4;
@@ -3934,6 +3932,7 @@ pub const HTBOTTOMLEFT: i32 = 16;
 pub const HTBOTTOMRIGHT: i32 = 17;
 pub const HTCAPTION: i32 = 2;
 pub const HTCLIENT: i32 = 1;
+pub type HTHUMBNAIL = HANDLE;
 pub const HTLEFT: i32 = 10;
 pub const HTNOWHERE: i32 = 0;
 pub const HTRIGHT: i32 = 11;
@@ -16364,6 +16363,7 @@ pub const WM_LBUTTONDBLCLK: i32 = 515;
 pub const WM_LBUTTONDOWN: i32 = 513;
 pub const WM_LBUTTONUP: i32 = 514;
 pub const WM_MBUTTONDOWN: i32 = 519;
+pub const WM_MBUTTONUP: i32 = 520;
 pub const WM_MEASUREITEM: i32 = 44;
 pub const WM_MENUSELECT: i32 = 287;
 pub const WM_MOUSEACTIVATE: i32 = 33;
