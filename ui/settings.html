@@ -419,23 +419,23 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   [dir=rtl] .toggle.on::after { transform: translateX(-20px); }
   [dir=rtl] .toggle:not([aria-disabled=true]):hover::after { right: 2px; }
   [dir=rtl] .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(-17px); }
-  #clockStyleSel { display:none; }
-  #clockPicker { color:var(--text); background:#161c28; border:1px solid var(--card-stroke); border-radius:22px; padding:24px; width:980px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
-  html.light #clockPicker { background:#f4f6fa; }
-  #clockPicker::backdrop { background:#0009; }
+  #clockStyleSel, #visualizerStyleSel { display:none; }
+  .style-picker { color:var(--text); background:#161c28; border:1px solid var(--card-stroke); border-radius:22px; padding:24px; width:980px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
+  html.light .style-picker { background:#f4f6fa; }
+  .style-picker::backdrop { background:#0009; }
   .clock-picker-body { margin:20px 0; }
-  #clockPickerChoices { overflow:auto; max-height:62vh; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding:4px; }
-  #clockPickerChoices .clock-tile { position:relative; display:flex; flex-direction:column; height:auto; padding:0; min-width:0; overflow:hidden; border-radius:14px; border:1px solid var(--card-stroke); background:var(--subtle); color:var(--text); text-align:start; white-space:normal; }
+  .style-picker-choices { overflow:auto; max-height:62vh; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding:4px; }
+  .style-picker-choices .clock-tile { position:relative; display:flex; flex-direction:column; height:auto; padding:0; min-width:0; overflow:hidden; border-radius:14px; border:1px solid var(--card-stroke); background:var(--subtle); color:var(--text); text-align:start; white-space:normal; }
   .clock-tile-photo { display:grid; place-items:center; flex-shrink:0; width:100%; aspect-ratio:16/10; background:radial-gradient(ellipse at 50% 30%,#344255,#101823 85%); color:#c2d1df; }
   .clock-tile-photo img { width:100%; height:100%; object-fit:contain; }
   .clock-tile-name { padding:12px 14px; font-size:13px; line-height:1.4; overflow-wrap:anywhere; }
   .clock-tile-mark { display:none; position:absolute; inset-block-start:10px; inset-inline-end:10px; width:24px; height:24px; border-radius:50%; background:var(--accent); color:#102030; place-items:center; font-weight:700; }
-  #clockPickerChoices .clock-tile[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:0; }
+  .style-picker-choices .clock-tile[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:0; }
   .clock-tile[aria-pressed="true"] .clock-tile-mark { display:grid; }
-  #clockPickerChoices .clock-tile:focus-visible { outline:3px solid var(--text); outline-offset:1px; }
-  #clockPicker .modal-actions { border-top:1px solid var(--card-stroke); padding-top:16px; }
-  @media(max-width:700px) { #clockPickerChoices { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-  @media(max-width:400px) { #clockPicker { padding:14px; } #clockPickerChoices { grid-template-columns:1fr; } }
+  .style-picker-choices .clock-tile:focus-visible { outline:3px solid var(--text); outline-offset:1px; }
+  .style-picker .modal-actions { border-top:1px solid var(--card-stroke); padding-top:16px; }
+  @media(max-width:700px) { .style-picker-choices { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media(max-width:400px) { .style-picker { padding:14px; } .style-picker-choices { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -489,7 +489,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       </div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE8D6;</span><div><div class="t">音频可视化小组件</div><div class="s">跟随系统音频律动的桌面可视化 — 拖动移动，从边缘调整大小；桌面被遮挡时捕获与渲染自动暂停至零占用</div></div></div>
-          <select id="visualizerStyleSel" data-bind="visualizerStyle" data-str></select></div>
+          <select id="visualizerStyleSel" data-bind="visualizerStyle" data-str hidden></select><button type="button" id="vizPickerOpen" aria-haspopup="dialog"></button></div>
         <div class="card child"><div class="l"><div><div class="t">自动适配壁纸配色</div><div class="s">根据小组件背后壁纸的明暗与主色调自动调整频谱配色与对比度，在任何壁纸上都保持醒目</div></div></div>
           <div class="toggle" role="switch" tabindex="0" data-bind="visualizerAdaptiveColor"></div></div>
       </div>
@@ -781,12 +781,19 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     </section>
   </main>
 </div>
-<dialog id="clockPicker" aria-labelledby="clockPickerTitle">
+<dialog id="clockPicker" class="style-picker" aria-labelledby="clockPickerTitle">
   <div class="t" id="clockPickerTitle">桌面时钟小组件</div>
   <div class="clock-picker-body">
-    <div id="clockPickerChoices" role="group" aria-labelledby="clockPickerTitle"></div>
+    <div id="clockPickerChoices" class="style-picker-choices" role="group" aria-labelledby="clockPickerTitle"></div>
   </div>
   <div class="modal-actions"><button type="button" id="clockPickerCancel">取消</button><button type="button" class="accent" id="clockPickerConfirm">确认</button></div>
+</dialog>
+<dialog id="vizPicker" class="style-picker" aria-labelledby="vizPickerTitle">
+  <div class="t" id="vizPickerTitle">音频可视化小组件</div>
+  <div class="clock-picker-body">
+    <div id="vizPickerChoices" class="style-picker-choices" role="group" aria-labelledby="vizPickerTitle"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="vizPickerCancel">取消</button><button type="button" class="accent" id="vizPickerConfirm">确认</button></div>
 </dialog>
 <div class="modal-veil" id="themeSwitchVeil" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tswTitle" aria-describedby="tswText">
@@ -1199,68 +1206,98 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
 
   }
 
-  const clockPicker = document.getElementById('clockPicker');
-  const clockConfirm = document.getElementById('clockPickerConfirm');
-  let clockCandidate = 'none', clockPreviewRequest = 0;
-  function chooseClock(id) {
-    clockCandidate = id;
-    document.querySelectorAll('#clockPickerChoices button').forEach(b =>
-      b.setAttribute('aria-pressed', String(b.dataset.clock === id)));
-    clockConfirm.disabled = false;
+  // Generic visual style picker — one machinery driving every gallery
+  // dialog (clock, visualizer, …). `cfg` names the dialog's element ids, the
+  // backing <select> and the preview wire message; behaviour matches the
+  // original clock picker exactly: tiles built from the select's options,
+  // photos requested per design, confirm commits through the select's own
+  // change path so persistence/apply logic stays in one place.
+  function makeStylePicker(cfg) {
+    const picker = document.getElementById(cfg.picker);
+    const confirmBtn = document.getElementById(cfg.confirm);
+    let candidate = 'none', previewRequest = 0;
+    function choose(id) {
+      candidate = id;
+      picker.querySelectorAll('.style-picker-choices button').forEach(b =>
+        b.setAttribute('aria-pressed', String(b.dataset.styleId === id)));
+      confirmBtn.disabled = false;
+    }
+    document.getElementById(cfg.open).onclick = () => {
+      const sel = document.getElementById(cfg.select);
+      const choices = document.getElementById(cfg.choices);
+      choices.replaceChildren(...Array.from(sel.options, option => {
+        const button = document.createElement('button');
+        button.type = 'button'; button.dataset.styleId = option.value; button.className = 'clock-tile';
+        const photo = document.createElement('span'); photo.className = 'clock-tile-photo';
+        photo.textContent = option.value === 'none' ? '—' : t('正在读取…');
+        const name = document.createElement('span'); name.className = 'clock-tile-name';
+        name.textContent = option.textContent;
+        const mark = document.createElement('span'); mark.className = 'clock-tile-mark';
+        mark.textContent = '✓'; mark.setAttribute('aria-hidden','true');
+        button.append(photo, name, mark);
+        button.onclick = () => choose(option.value);
+        return button;
+      }));
+      picker.showModal();
+      const request = ++previewRequest;
+      Array.from(sel.options).filter(o => o.value !== 'none').forEach(o =>
+        send({type: cfg.previewType, id: o.value, request}));
+      choose(sel.value || 'none');
+      const selected = Array.from(choices.children).find(b => b.dataset.styleId === candidate);
+      selected?.focus();
+      selected?.scrollIntoView({block:'nearest'});
+    };
+    document.getElementById(cfg.cancel).onclick = () => picker.close();
+    picker.addEventListener('close', () => {
+      if (picker.open) return;
+      ++previewRequest;
+      document.getElementById(cfg.choices).replaceChildren();
+      document.getElementById(cfg.open).focus();
+    });
+    confirmBtn.onclick = () => {
+      if (confirmBtn.disabled) return;
+      const sel = document.getElementById(cfg.select);
+      if (!Array.from(sel.options).some(o => o.value === candidate)) return;
+      sel.value = candidate;
+      sel.dispatchEvent(new Event('change', {bubbles:true}));
+      cfg.afterCommit?.();
+      picker.close();
+    };
+    return {
+      // The open button mirrors the select's current label — call after every render.
+      syncLabel() {
+        const sel = document.getElementById(cfg.select);
+        document.getElementById(cfg.open).textContent = sel.selectedOptions[0]?.textContent || sel.value;
+      },
+      receive(m) {
+        if (!picker.open || m.request !== previewRequest) return;
+        const tile = Array.from(picker.querySelectorAll('.style-picker-choices button')).find(b => b.dataset.styleId === m.id);
+        if (!tile) return;
+        const photo = tile.querySelector('.clock-tile-photo');
+        if (!m.image || !m.image.startsWith('data:image/png;base64,')) { photo.textContent = t(cfg.errorText); return; }
+        const image = document.createElement('img');
+        image.alt = ''; image.decoding = 'async';
+        image.onerror = () => { photo.textContent = t(cfg.errorText); };
+        image.src = m.image;
+        photo.replaceChildren(image);
+      },
+    };
   }
-  document.getElementById('clockPickerOpen').onclick = () => {
-    const sel = document.getElementById('clockStyleSel');
-    const choices = document.getElementById('clockPickerChoices');
-    choices.replaceChildren(...Array.from(sel.options, option => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.dataset.clock = option.value; button.className = 'clock-tile';
-      const photo = document.createElement('span'); photo.className = 'clock-tile-photo';
-      photo.textContent = option.value === 'none' ? '—' : t('正在读取…');
-      const name = document.createElement('span'); name.className = 'clock-tile-name';
-      name.textContent = option.textContent;
-      const mark = document.createElement('span'); mark.className = 'clock-tile-mark';
-      mark.textContent = '✓'; mark.setAttribute('aria-hidden','true');
-      button.append(photo, name, mark);
-      button.onclick = () => chooseClock(option.value);
-      return button;
-    }));
-    clockPicker.showModal();
-    const request = ++clockPreviewRequest;
-    Array.from(sel.options).filter(o => o.value !== 'none').forEach(o =>
-      send({type:'clockPreview', id:o.value, request}));
-    chooseClock(sel.value || 'none');
-    const selected = Array.from(choices.children).find(b => b.dataset.clock === clockCandidate);
-    selected?.focus();
-    selected?.scrollIntoView({block:'nearest'});
-  };
-  document.getElementById('clockPickerCancel').onclick = () => clockPicker.close();
-  clockPicker.addEventListener('close', () => {
-    if (clockPicker.open) return;
-    ++clockPreviewRequest;
-    document.getElementById('clockPickerChoices').replaceChildren();
-    document.getElementById('clockPickerOpen').focus();
+
+  const clockGallery = makeStylePicker({
+    picker: 'clockPicker', select: 'clockStyleSel', open: 'clockPickerOpen',
+    confirm: 'clockPickerConfirm', cancel: 'clockPickerCancel', choices: 'clockPickerChoices',
+    previewType: 'clockPreview', errorText: '无法加载时钟预览',
+    afterCommit: () => renderClockStyles(),
   });
-  clockConfirm.onclick = () => {
-    if (clockConfirm.disabled) return;
-    const sel = document.getElementById('clockStyleSel');
-    if (!Array.from(sel.options).some(o => o.value === clockCandidate)) return;
-    sel.value = clockCandidate;
-    sel.dispatchEvent(new Event('change', {bubbles:true}));
-    renderClockStyles();
-    clockPicker.close();
-  };
-  function receiveClockPreview(m) {
-    if (!clockPicker.open || m.request !== clockPreviewRequest) return;
-    const tile = Array.from(document.querySelectorAll('#clockPickerChoices button')).find(b => b.dataset.clock === m.id);
-    if (!tile) return;
-    const photo = tile.querySelector('.clock-tile-photo');
-    if (!m.image || !m.image.startsWith('data:image/png;base64,')) { photo.textContent = t('无法加载时钟预览'); return; }
-    const image = document.createElement('img');
-    image.alt = ''; image.decoding = 'async';
-    image.onerror = () => { photo.textContent = t('无法加载时钟预览'); };
-    image.src = m.image;
-    photo.replaceChildren(image);
-  }
+  const vizGallery = makeStylePicker({
+    picker: 'vizPicker', select: 'visualizerStyleSel', open: 'vizPickerOpen',
+    confirm: 'vizPickerConfirm', cancel: 'vizPickerCancel', choices: 'vizPickerChoices',
+    previewType: 'vizPreview', errorText: '无法加载可视化预览',
+    afterCommit: () => renderVisualizerStyles(),
+  });
+  function receiveClockPreview(m) { clockGallery.receive(m); }
+  function receiveVizPreview(m) { vizGallery.receive(m); }
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same
   // id = file stem = English name rule (`Styles\Visualizer Widget\<id>.html`).
@@ -1289,6 +1326,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       }));
     }
     sel.value = String(state.settings.visualizerStyle ?? 'none');
+    vizGallery.syncLabel();
   }
 
   // 任务栏资源小组件: none + `Styles\Taskbar Widget\<id>.json` descriptors —
@@ -2237,6 +2275,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   if (wv) wv.addEventListener('message', e => {
     const m = e.data;
     if (m.type === 'clockPreview') { receiveClockPreview(m); return; }
+    if (m.type === 'vizPreview') { receiveVizPreview(m); return; }
     if (m.type === 'state') {
       // A refused shortcut's message goes once the shortcut or Peek's switch changes (the CLI,
       // the switch on this page).

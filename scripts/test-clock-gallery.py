@@ -23,13 +23,13 @@ async def main():
                 await page.wait_for_function("document.querySelectorAll('#clockPickerChoices img').length > 20")
                 assert await page.locator('#clockPicker iframe').count() == 0
                 assert await page.locator('#clockPickerConfirm').is_enabled()
-                await page.locator('[data-clock="Calendar Page"]').click()
-                assert await page.locator('[data-clock="Calendar Page"]').get_attribute('aria-pressed') == 'true'
+                await page.locator('[data-style-id="Calendar Page"]').click()
+                assert await page.locator('[data-style-id="Calendar Page"]').get_attribute('aria-pressed') == 'true'
                 assert not await page.evaluate("window.testMessages.some(m=>m.type==='patchSettings')")
                 await page.locator('#clockPickerConfirm').click()
                 await page.wait_for_function("window.testState.settings.clockStyle === 'Calendar Page'")
                 await page.evaluate("document.querySelector('#clockPickerOpen').click()")
-                await page.locator('[data-clock="Aurora Frost"]').click()
+                await page.locator('[data-style-id="Aurora Frost"]').click()
                 await page.locator('#clockPickerCancel').click()
                 assert await page.evaluate("window.testState.settings.clockStyle") == 'Calendar Page'
                 await page.evaluate("document.querySelector('#clockPickerOpen').click()")
