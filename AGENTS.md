@@ -52,3 +52,15 @@ For every version tag:
   **Known issues** section of `COMPATIBILITY.md` — which app version, which
   build, and what broke — so the matrix answers "did my update break me?"
   without a support round-trip.
+
+## Pre-push verification — CI gates are style-strict
+
+CI runs `cargo fmt --check` and `cargo clippy --workspace --all-targets --
+-D warnings` as hard gates. Before pushing Rust changes, run locally:
+
+    cargo fmt
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace
+
+A push that only fails formatting still costs a full CI cycle and a red X on
+the commit list — the local run takes seconds by comparison.
