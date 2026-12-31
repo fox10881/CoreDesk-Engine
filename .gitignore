@@ -47,3 +47,5 @@ Thumbs.db
 
 # Cloudflare Wrangler local state (cache, account identity)
 .wrangler/
+
+theme-work/
