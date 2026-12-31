@@ -534,6 +534,54 @@ pub unsafe fn DwmExtendFrameIntoClientArea(
     windows_core::link!("dwmapi.dll" "system" fn DwmExtendFrameIntoClientArea(hwnd : HWND, pmarinset : *const MARGINS) -> windows_core::HRESULT);
     unsafe { DwmExtendFrameIntoClientArea(hwnd, pmarinset) }
 }
+pub type HTHUMBNAIL = isize;
+
+pub const DWM_TNP_RECTDESTINATION: u32 = 0x1;
+pub const DWM_TNP_OPACITY: u32 = 0x4;
+pub const DWM_TNP_VISIBLE: u32 = 0x8;
+pub const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DWM_THUMBNAIL_PROPERTIES {
+    pub dwFlags: u32,
+    pub rcDestination: RECT,
+    pub rcSource: RECT,
+    pub opacity: u8,
+    pub fVisible: windows_core::BOOL,
+    pub fSourceClientAreaOnly: windows_core::BOOL,
+}
+
+#[inline]
+pub unsafe fn DwmRegisterThumbnail(
+    hwnddestination: HWND,
+    hwndsource: HWND,
+    pthumbnailid: *mut HTHUMBNAIL,
+) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmRegisterThumbnail(hwnddestination : HWND, hwndsource : HWND, pthumbnailid : *mut HTHUMBNAIL) -> windows_core::HRESULT);
+    unsafe { DwmRegisterThumbnail(hwnddestination, hwndsource, pthumbnailid) }
+}
+#[inline]
+pub unsafe fn DwmUnregisterThumbnail(hthumbnailid: HTHUMBNAIL) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmUnregisterThumbnail(hthumbnailid : HTHUMBNAIL) -> windows_core::HRESULT);
+    unsafe { DwmUnregisterThumbnail(hthumbnailid) }
+}
+#[inline]
+pub unsafe fn DwmUpdateThumbnailProperties(
+    hthumbnailid: HTHUMBNAIL,
+    ptnproperties: *const DWM_THUMBNAIL_PROPERTIES,
+) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmUpdateThumbnailProperties(hthumbnailid : HTHUMBNAIL, ptnproperties : *const DWM_THUMBNAIL_PROPERTIES) -> windows_core::HRESULT);
+    unsafe { DwmUpdateThumbnailProperties(hthumbnailid, ptnproperties) }
+}
+#[inline]
+pub unsafe fn DwmQueryThumbnailSourceSize(
+    hthumbnailid: HTHUMBNAIL,
+    psize: *mut SIZE,
+) -> windows_core::HRESULT {
+    windows_core::link!("dwmapi.dll" "system" fn DwmQueryThumbnailSourceSize(hthumbnailid : HTHUMBNAIL, psize : *mut SIZE) -> windows_core::HRESULT);
+    unsafe { DwmQueryThumbnailSourceSize(hthumbnailid, psize) }
+}
 #[inline]
 pub unsafe fn DwmFlush() -> windows_core::HRESULT {
     windows_core::link!("dwmapi.dll" "system" fn DwmFlush() -> windows_core::HRESULT);

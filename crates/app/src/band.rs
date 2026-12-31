@@ -51,6 +51,16 @@ pub const BAND_CLASS: &str = "CoreDeskEngine.NativeBand";
 
 const TIMER_TICK: usize = 1;
 const TIMER_TRACK: usize = 2;
+const TIMER_PEEK: usize = 3;
+/// Hover dwell before the live preview opens — the shell's own ballpark.
+const PEEK_DELAY_MS: u32 = 450;
+const PEEK_WIDTH_DIP: f32 = 280.0;
+const PEEK_MAX_HEIGHT_DIP: f32 = 200.0;
+/// Dark frame COLORREF (0x00BBGGRR) behind the thumbnail's 2 px inset.
+const PEEK_FRAME_COLOR: u32 = 0x00202020;
+/// Custom band messages posted by the peek window's own minimal handler.
+const WM_PEEK_CLICK: u32 = 32768 + 42; // WM_APP + 42
+const WM_PEEK_LEAVE: u32 = 32768 + 43; // WM_APP + 43
 const TICK_MS: u32 = 1_000;
 const TRACK_MS: u32 = 500;
 
@@ -249,6 +259,17 @@ fn taskbar_pin_links() -> Vec<PathBuf> {
     links
 }
 
+/// The live hover preview: one small topmost window DWM composites the
+/// hovered task's content into. The window is reused across targets — only
+/// the thumbnail registration (per source window) is rebuilt. `shared_target`
+/// lets the window's own minimal handler know which task it currently shows
+/// without borrowing the band's core.
+struct Peek {
+    window: std::rc::Rc<window::Window>,
+    thumb: Option<coredesk_platform::dwm::LiveThumbnail>,
+    target: Option<HWND>,
+}
+
 struct Core {
     window: Option<Window>,
     _target: Option<DesktopWindowTarget>,
@@ -311,6 +332,13 @@ struct Core {
     tray_bmps: std::collections::HashMap<coredesk_platform::trayhost::TrayKey, Bitmap>,
     /// The status cluster's newest poll.
     status: Option<StatusState>,
+    /// The live hover-preview window state — built lazily on first dwell.
+    peek: Option<Peek>,
+    /// The window-class registration the peek window is created from — kept
+    /// alive beside it.
+    peek_class: Option<WindowClass>,
+    /// When the current hover region was entered — the dwell clock.
+    hover_since: Option<(Region, std::time::Instant)>,
 }
 
 /// The app-facing handle — `Rc` state lives on the window's thread.
@@ -371,6 +399,9 @@ impl BandHost {
                 tray_pix: std::collections::HashMap::new(),
                 tray_bmps: std::collections::HashMap::new(),
                 status: None,
+                peek: None,
+                peek_class: None,
+                hover_since: None,
             })),
         }
     }
@@ -461,6 +492,12 @@ impl BandHost {
                         match wparam {
                             TIMER_TICK => c.tick(),
                             TIMER_TRACK => c.track(),
+                            TIMER_PEEK => {
+                                if let Some(w) = c.window.as_ref() {
+                                    w.kill_timer(TIMER_PEEK);
+                                }
+                                c.update_peek();
+                            }
                             _ => {}
                         }
                         Some(0)
@@ -472,6 +509,11 @@ impl BandHost {
                     }
                     msg::WM_MOUSELEAVE => {
                         c.hover = None;
+                        c.hover_since = None;
+                        if let Some(w) = c.window.as_ref() {
+                            w.kill_timer(TIMER_PEEK);
+                        }
+                        c.update_peek();
                         c.tick();
                         Some(0)
                     }
@@ -488,6 +530,25 @@ impl BandHost {
                     msg::WM_CAPTURECHANGED => {
                         c.pressed = None;
                         c.tick();
+                        Some(0)
+                    }
+                    m if m == WM_PEEK_CLICK => {
+                        let target = c.peek.as_ref().and_then(|p| p.target);
+                        let task = target.and_then(|t| {
+                            c.tasks
+                                .iter()
+                                .find(|tw| tw.hwnd == t)
+                                .map(|tw| (tw.hwnd, tw.minimized, tw.title.clone()))
+                        });
+                        c.hide_peek_window();
+                        drop(c);
+                        if let Some((tw, minimized, title)) = task {
+                            focus_task(tw, minimized, &title);
+                        }
+                        Some(0)
+                    }
+                    m if m == WM_PEEK_LEAVE => {
+                        c.update_peek();
                         Some(0)
                     }
                     msg::WM_RBUTTONDOWN => Some(0),
@@ -1223,11 +1284,200 @@ impl Core {
         let region = self.region_at(x, y).filter(|r| *r != Region::Bar);
         if region != self.hover {
             self.hover = region;
+            self.hover_since = region.map(|r| (r, std::time::Instant::now()));
+            if let Some(w) = self.window.as_ref() {
+                match region {
+                    // One-shot re-arms itself: `set_timer` with the same id
+                    // replaces the previous expiry.
+                    Some(Region::Task(_)) => w.set_timer(TIMER_PEEK, PEEK_DELAY_MS),
+                    _ => w.kill_timer(TIMER_PEEK),
+                }
+            }
+            self.update_peek();
             self.tick();
         }
         if let Some(w) = self.window.as_ref() {
             window::track_mouse_leave(w.hwnd());
         }
+    }
+
+    /// The button-strip geometry of a region in *screen* pixels: horizontal
+    /// center plus the band's own top edge — everything the preview's
+    /// placement needs. Shares the paint path's exact layout math.
+    fn button_screen_anchor(&self, region: Region) -> Option<(i32, i32)> {
+        let panel = self.panel.as_ref()?;
+        let w = self.window.as_ref()?;
+        let scale = self.scale();
+        let width_dip = panel.size_px().0 as f32 / scale;
+        let (_, _, task_end) = self.right_layout(width_dip);
+        let (_, button_w, buttons) = self.buttons(width_dip, task_end);
+        let bx = buttons.iter().find(|(r, _)| *r == region)?.1;
+        let band = window::window_rect(w.hwnd());
+        let center = band.left + ((bx + button_w / 2.0) * scale) as i32;
+        Some((center, band.top))
+    }
+
+    /// The dwell/retarget/hide brain of the live preview. Called on hover
+    /// changes, on the one-shot timer, and as a backstop from `track`.
+    fn update_peek(&mut self) {
+        if self.preview {
+            return;
+        }
+        // What the hover wants shown, if anything: a task button dwelled on
+        // (or any task button while the preview is already open — the shell's
+        // instant retarget when sliding across the strip).
+        let task = match self.hover {
+            Some(Region::Task(i)) if self.pressed.is_none() => {
+                let open = self.peek.as_ref().is_some_and(|p| p.target.is_some());
+                let dwelled = self.hover_since.is_some_and(|(r, since)| {
+                    r == Region::Task(i)
+                        && since.elapsed() >= std::time::Duration::from_millis(PEEK_DELAY_MS as u64)
+                });
+                if open || dwelled {
+                    self.tasks.get(i).map(|t| (i, t.hwnd))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        match task {
+            Some((i, target)) => {
+                let changed = self.peek.as_ref().and_then(|p| p.target) != Some(target);
+                if changed {
+                    self.hide_peek_window();
+                    self.show_peek(Region::Task(i), target);
+                }
+            }
+            None => {
+                // Leaving the band upward lands the cursor on the preview
+                // itself — that is not a dismissal. Anything else is.
+                if self.cursor_in_peek() {
+                    return;
+                }
+                self.hide_peek_window();
+            }
+        }
+    }
+
+    /// `true` while the cursor sits inside the preview window's screen rect.
+    fn cursor_in_peek(&self) -> bool {
+        let Some(peek) = self.peek.as_ref() else {
+            return false;
+        };
+        if peek.target.is_none() {
+            return false;
+        }
+        let pt = window::cursor_pos();
+        let r = window::window_rect(peek.window.hwnd());
+        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+    }
+
+    /// Hides the preview surface and drops the thumbnail registration. The
+    /// window itself is kept for reuse — churn-free re-targeting.
+    fn hide_peek_window(&mut self) {
+        if let Some(peek) = self.peek.as_mut() {
+            peek.thumb = None;
+            peek.target = None;
+            peek.window.hide();
+        }
+    }
+
+    /// Opens the preview over the button for `target`: registers the live
+    /// thumbnail, sizes by the source's aspect, positions centered above the
+    /// button clamped to the monitor, shows without stealing activation.
+    fn show_peek(&mut self, region: Region, target: HWND) {
+        let Some((center_x, band_top)) = self.button_screen_anchor(region) else {
+            return;
+        };
+        if self.peek.is_none() {
+            self.peek = self.create_peek_window();
+        }
+        let scale = self.scale();
+        let Some(peek) = self.peek.as_mut() else {
+            return;
+        };
+        let hwnd = peek.window.hwnd();
+        let Some(thumb) = coredesk_platform::dwm::LiveThumbnail::register(hwnd, target) else {
+            return;
+        };
+        let width = (PEEK_WIDTH_DIP * scale).round().max(120.0) as i32;
+        let max_h = (PEEK_MAX_HEIGHT_DIP * scale).round() as i32;
+        let height = match thumb.source_size() {
+            Some((sw, sh)) => ((width as i64 * sh as i64 / sw as i64) as i32).clamp(48, max_h),
+            None => max_h * 3 / 4,
+        };
+        // 2 px dark frame around the content — reads as a border, costs no paint.
+        let (win_w, win_h) = (width + 4, height + 4);
+        let mon = coredesk_platform::monitors::monitor_from_point(center_x, band_top - 8);
+        let (mut x, mut lo, mut hi) = (center_x - win_w / 2, i32::MIN / 2, i32::MAX / 2);
+        if let Some(info) = coredesk_platform::monitors::query(mon) {
+            lo = info.bounds.left + 4;
+            hi = info.bounds.right - 4;
+        }
+        x = x.clamp(lo, hi - win_w);
+        let y = band_top - win_h - 8;
+        let _ = peek.window.set_bounds(x, y, win_w, win_h);
+        thumb.show_in(RECT {
+            left: 2,
+            top: 2,
+            right: win_w - 2,
+            bottom: win_h - 2,
+        });
+        peek.thumb = Some(thumb);
+        peek.target = Some(target);
+        peek.window.show_no_activate();
+    }
+
+    /// Builds the preview surface once: a tiny topmost popup with the dark
+    /// class-brush frame, no taskbar presence (tool window), no activation.
+    /// Its handler is deliberately minimal — clicks and mouse-leaves are
+    /// forwarded to the band as custom messages so all state lives in Core.
+    fn create_peek_window(&mut self) -> Option<Peek> {
+        let band_hwnd = self.window.as_ref()?.hwnd();
+        if self.peek_class.is_none() {
+            self.peek_class = WindowClass::register(
+                "CoreDeskEngine.TaskPeek",
+                ClassOptions {
+                    background: Some(PEEK_FRAME_COLOR),
+                    ..ClassOptions::default()
+                },
+            )
+            .ok();
+        }
+        let class = self.peek_class.as_ref()?;
+        let handler: window::MessageHandler = Box::new(
+            move |hwnd: HWND, message: u32, _wparam: usize, _lparam: isize| -> Option<isize> {
+                match message {
+                    coredesk_platform::msg::WM_LBUTTONUP => {
+                        window::post_message(band_hwnd, WM_PEEK_CLICK, 0, 0);
+                        Some(0)
+                    }
+                    coredesk_platform::msg::WM_MOUSEMOVE => {
+                        window::track_mouse_leave(hwnd);
+                        None
+                    }
+                    coredesk_platform::msg::WM_MOUSELEAVE => {
+                        window::post_message(band_hwnd, WM_PEEK_LEAVE, 0, 0);
+                        Some(0)
+                    }
+                    _ => None,
+                }
+            },
+        );
+        let win = WindowBuilder::new(class)
+            .title("CoreDesk Task Peek")
+            .style(style::POPUP)
+            .ex_style(style::EX_NOACTIVATE | style::EX_TOOLWINDOW | style::EX_TOPMOST)
+            .bounds(0, 0, 10, 10)
+            .create(handler)
+            .ok()?;
+        let _ = coredesk_platform::dwm::set_excluded_from_peek(win.hwnd(), true);
+        Some(Peek {
+            window: std::rc::Rc::new(win),
+            thumb: None,
+            target: None,
+        })
     }
 
     /// Cached (time, date) formats.
@@ -1796,6 +2046,14 @@ impl Core {
         self.refresh_tasks();
         self.refresh_tray();
         self.refresh_status();
+        // A preview whose window closed underneath it is dead weight — and
+        // the dwell timer is the backstop for any missed one-shot.
+        if let Some(target) = self.peek.as_ref().and_then(|p| p.target) {
+            if !self.tasks.iter().any(|t| t.hwnd == target) {
+                self.hide_peek_window();
+            }
+        }
+        self.update_peek();
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
@@ -1836,6 +2094,9 @@ impl Core {
             return;
         }
         self.occluded = occluded;
+        if occluded {
+            self.hide_peek_window();
+        }
         if let Some(w) = self.window.as_ref() {
             if occluded {
                 w.hide();

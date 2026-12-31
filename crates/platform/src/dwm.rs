@@ -242,3 +242,84 @@ pub fn is_composition_enabled() -> bool {
             .unwrap_or(false)
     }
 }
+
+/// A live thumbnail relationship: DWM composites the source window's content
+/// into a rectangle of the destination window, updating in real time — the
+/// same primitive Explorer's taskbar previews are built from. The destination
+/// must be owned by the calling process.
+///
+/// Unregisters on drop; the registration is per (destination, source) pair,
+/// so retargeting means dropping and re-registering.
+pub struct LiveThumbnail {
+    id: HTHUMBNAIL,
+}
+
+impl LiveThumbnail {
+    /// Registers `source` for live rendering inside `destination`. `None`
+    /// when DWM refuses (source cloaked or gone, composition disabled).
+    pub fn register(destination: HWND, source: HWND) -> Option<Self> {
+        let mut id: HTHUMBNAIL = 0;
+        // SAFETY: plain FFI call; `id` outlives the call.
+        unsafe { DwmRegisterThumbnail(destination, source, &mut id) }
+            .ok()
+            .ok()?;
+        (id != 0).then_some(Self { id })
+    }
+
+    /// The source window's full content size — the aspect ratio the
+    /// destination rectangle should keep to avoid distortion.
+    pub fn source_size(&self) -> Option<(i32, i32)> {
+        let mut size = SIZE::default();
+        // SAFETY: plain FFI call; `size` outlives the call.
+        unsafe { DwmQueryThumbnailSourceSize(self.id, &mut size) }
+            .ok()
+            .ok()?;
+        (size.cx > 0 && size.cy > 0).then_some((size.cx, size.cy))
+    }
+
+    /// Places the live content: `dest` in destination client coordinates,
+    /// fully opaque, visible, restricted to the source's client area (the
+    /// frame's title bar never leaks into the preview).
+    pub fn show_in(&self, dest: RECT) {
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION
+                | DWM_TNP_VISIBLE
+                | DWM_TNP_OPACITY
+                | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: dest,
+            rcSource: RECT::default(),
+            opacity: 255,
+            fVisible: windows_core::BOOL(1),
+            fSourceClientAreaOnly: windows_core::BOOL(1),
+        };
+        // SAFETY: plain FFI call; `props` outlives the call.
+        unsafe {
+            let _ = DwmUpdateThumbnailProperties(self.id, &props);
+        }
+    }
+
+    /// Hides the content without dropping the registration.
+    pub fn conceal(&self) {
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_VISIBLE,
+            rcDestination: RECT::default(),
+            rcSource: RECT::default(),
+            opacity: 0,
+            fVisible: windows_core::BOOL(0),
+            fSourceClientAreaOnly: windows_core::BOOL(1),
+        };
+        // SAFETY: plain FFI call; `props` outlives the call.
+        unsafe {
+            let _ = DwmUpdateThumbnailProperties(self.id, &props);
+        }
+    }
+}
+
+impl Drop for LiveThumbnail {
+    fn drop(&mut self) {
+        // SAFETY: the id was registered by us and not yet unregistered.
+        unsafe {
+            let _ = DwmUnregisterThumbnail(self.id);
+        }
+    }
+}
