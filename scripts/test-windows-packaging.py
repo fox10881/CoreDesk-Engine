@@ -103,13 +103,20 @@ def find_iscc(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target-dir", type=Path, default=ROOT / "target/package")
+    parser.add_argument("--target-dir", type=Path, default=None)
     parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY") or "fox10881/CoreDesk-Engine")
     parser.add_argument("--iscc", help="ISCC.exe; default: the ISCC variable, PATH, then common install folders")
+    # shell2 verifies the shell-replacement edition's own artifacts and identity
+    # bytes, then stops: the install/upgrade/uninstall cycle below is deliberately
+    # flavor-blind — TestIdentity overrides every product string Inno would
+    # otherwise key on, so running it twice buys nothing.
+    parser.add_argument("--flavor", choices=["classic", "shell2"], default="classic")
     args = parser.parse_args()
+    if args.target_dir is None:
+        args.target_dir = ROOT / ("target/package-shell2" if args.flavor == "shell2" else "target/package")
     iscc = find_iscc(args.iscc)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    base = f"coredesk-v{version}-x64"
+    base = f"coredesk2-v{version}-x64" if args.flavor == "shell2" else f"coredesk-v{version}-x64"
     dist = ROOT / "dist"
     payload = dist / ".staging" / f"{base}-installed"
     passed = []
@@ -128,6 +135,29 @@ def main():
                       else args.target_dir / "release" / name)
             assert portable_bytes == source.read_bytes(), f"Stale payload: {name}"
     passed.append("ZIP and setup payloads, identical build outputs and both checksums")
+
+    if args.flavor == "shell2":
+        # The editions must never share state: the 2.0 binaries carry their own
+        # mutex/pipe identity as UTF-8 (Rust string constants), and Inno embeds
+        # the product name as UTF-16-LE. A setup.exe that installs side-by-side
+        # in name only — sharing the classic mutex or uninstall key — is the exact
+        # regression these bytes catch.
+        # The mutex/pipe names are format!-assembled at runtime, so the binary
+        # carries the identity constant "CoreDeskEngine2" as a fragment — its
+        # presence is exactly what a broken flavor chain erases. Inno compresses
+        # most script data but keeps the product name in the UI resources as
+        # UTF-16-LE; registry-only strings never survive visibly.
+        exe = (payload / "coredesk.exe").read_bytes()
+        assert b"CoreDeskEngine2" in exe, "shell2 app missed the flavor chain"
+        watchdog = (payload / "coredesk-watchdog.exe").read_bytes()
+        assert b"CoreDeskEngine2" in watchdog, "shell2 watchdog missed the flavor chain"
+        setup_bytes = (dist / f"{base}-setup.exe").read_bytes()
+        assert "CoreDesk Engine 2.0".encode("utf-16-le") in setup_bytes, "installer identity is not the 2.0 edition"
+        passed.append("shell2 identity bytes in the app, the watchdog and the installer")
+        print(f"shell2 packaging verified: {len(passed)} checks")
+        for line in passed:
+            print(f"  PASS {line}")
+        return
 
     identity = uuid.uuid4().hex[:12]
     product_id = f"CoreDeskEngine.InstallerTest.{identity}"
