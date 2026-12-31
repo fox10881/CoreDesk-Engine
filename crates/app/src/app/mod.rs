@@ -1960,6 +1960,9 @@ impl App {
         if !self.widget_captures.is_idle() {
             window::set_timer(self.control.hwnd(), TIMER_WIDGET_CAPTURE, 100);
         }
+        // Effects bake synchronously on the spot — tens of milliseconds per
+        // preset, no WebView round trip — so the scan resolves them inline.
+        crate::effects_bake::bake_missing();
     }
 
     /// One sweep step. `false` when the queue is drained or the WebView2

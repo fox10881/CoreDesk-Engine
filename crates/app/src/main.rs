@@ -10,6 +10,7 @@ mod clock_host;
 mod commands;
 mod drag_guides;
 mod drop_preview;
+mod effects_bake;
 mod effects_engine;
 mod effects_host;
 mod fe_glass_host;

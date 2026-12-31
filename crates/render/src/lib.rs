@@ -50,7 +50,7 @@ pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};
 pub use windows_canvas::{
-    Bitmap, Brush, ColorF, DrawingSession, Ellipse, FontWeight, GradientStop, LinearGradient,
+    Bitmap, Brush, ColorF, DrawingSession, Ellipse, FontWeight, GpuDevice, GradientStop, LinearGradient,
     Matrix3x2, ParagraphAlignment, RadialGradient, Rect, RenderTarget, RoundedRect, TextAlignment,
     TextFormat, TextLayout, Vector2, WordWrapping,
 };
