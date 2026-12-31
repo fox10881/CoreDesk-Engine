@@ -1088,6 +1088,9 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    // Reassign after the rebuild — a .value set before the options existed
+    // leaves the select displaying index 0 ("Windows Default") while state says otherwise.
+    sel.value = String(state.settings.startMenuStyle ?? '');
     smGallery.syncLabel();
   }
 
@@ -1106,6 +1109,9 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    // Reassign after the rebuild — a .value set before the options existed
+    // leaves the select displaying index 0 ("Windows Default") while state says otherwise.
+    sel.value = String(state.settings.taskbarStyle ?? '');
     tbGallery.syncLabel();
   }
 
@@ -1124,6 +1130,9 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    // Reassign after the rebuild — a .value set before the options existed
+    // leaves the select displaying index 0 ("Windows Default") while state says otherwise.
+    sel.value = String(state.settings.notificationCenterStyle ?? '');
     ncGallery.syncLabel();
   }
 
