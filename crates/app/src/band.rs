@@ -157,6 +157,9 @@ const JL_RESTORE: usize = 10;
 const JL_MINIMIZE: usize = 11;
 const JL_MAXIMIZE: usize = 12;
 const JL_CLOSE: usize = 13;
+/// Win+X menu ids start here — clear of every jump-list command above, with
+/// the flat item index encoded after the base.
+const WINX_BASE: usize = 100;
 
 /// `WM_SYSCOMMAND` verbs the menu forwards to the task window (winuser.h).
 const SC_RESTORE_CMD: usize = 0xF120;
@@ -649,6 +652,7 @@ impl BandHost {
                             Pin {
                                 link: PathBuf,
                             },
+                            Start,
                             Nothing,
                         }
                         let jump = match hit {
@@ -682,6 +686,7 @@ impl BandHost {
                                 },
                                 None => Jump::Nothing,
                             },
+                            Some(Region::Start) => Jump::Start,
                             _ => Jump::Nothing,
                         };
                         drop(c);
@@ -778,6 +783,41 @@ impl BandHost {
                                         }
                                     }
                                     _ => {}
+                                }
+                            }
+                            Jump::Start => {
+                                // Win+X: the power-user menu is a folder
+                                // convention, so enumerate the user's own
+                                // groups — customizations carry over free.
+                                let groups = coredesk_platform::shell::winx_groups();
+                                let mut targets: Vec<PathBuf> = Vec::new();
+                                let mut rows: Vec<(usize, String)> = Vec::new();
+                                for items in groups {
+                                    if items.is_empty() {
+                                        continue;
+                                    }
+                                    if !rows.is_empty() {
+                                        rows.push((usize::MAX, String::new()));
+                                    }
+                                    for item in items {
+                                        targets.push(item.link);
+                                        // Menu ids are 1-based indexes into
+                                        // `targets`, offset past the jump-list
+                                        // command range.
+                                        rows.push((WINX_BASE + targets.len(), item.label));
+                                    }
+                                }
+                                if !rows.is_empty() {
+                                    let cur = window::cursor_pos();
+                                    let pick = window::track_popup_menu(hwnd, cur.x, cur.y, &rows);
+                                    if pick >= WINX_BASE {
+                                        let idx = pick - WINX_BASE - 1;
+                                        if let Some(link) = targets.get(idx) {
+                                            let _ = coredesk_platform::shell::shell_execute(
+                                                link, None, None,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                             Jump::Nothing => {}

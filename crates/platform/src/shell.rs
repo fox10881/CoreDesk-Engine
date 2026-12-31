@@ -1987,6 +1987,83 @@ pub fn url_shortcut_location(path: &Path) -> Option<PathBuf> {
         .or_else(|| working_dir.filter(|p| p.is_dir()))
 }
 
+// ---------------------------------------------------------------------------
+// Win+X power-user menu — the shell composes it from ordinary `.lnk` files in
+// `%LOCALAPPDATA%\Microsoft\Windows\WinX\Group{1,2,3}`. A filesystem
+// convention rather than an API, unchanged since Windows 8; enumerating it
+// means user customizations (a frequent power-user tweak) carry over.
+
+/// One Win+X entry: the shortcut plus its display label with the ordering
+/// prefix (`01a - `, `2 - `) stripped — the prefix is the sort key, never
+/// part of what the shell shows.
+#[derive(Clone, Debug)]
+pub struct WinxItem {
+    pub link: std::path::PathBuf,
+    pub label: String,
+}
+
+/// The three Win+X groups in menu order — Group3 topmost, Group1 at the
+/// bottom, matching the shell's own layout. Items inside a group sort by
+/// file name: the numeric prefixes exist exactly to control that ordering.
+/// Missing folders (a fresh profile has none) yield empty groups, not errors.
+pub fn winx_groups() -> [Vec<WinxItem>; 3] {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|p| p.join("Microsoft").join("Windows").join("WinX"));
+    let mut groups: [Vec<WinxItem>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let Some(root) = root else {
+        return groups;
+    };
+    // Menu order is 3, 2, 1 — slot 0 of the result holds Group3.
+    for (slot, dir) in ["Group3", "Group2", "Group1"].into_iter().enumerate() {
+        let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+            continue;
+        };
+        let mut items: Vec<WinxItem> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            })
+            .filter_map(|p| {
+                let stem = p.file_stem()?.to_string_lossy().into_owned();
+                // `01a - Programs and Features` — the prefix ends at the first
+                // " - "; a name without one is shown as written.
+                let label = stem
+                    .split_once(" - ")
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or(stem);
+                (!label.is_empty()).then_some(WinxItem { link: p, label })
+            })
+            .collect();
+        items.sort_by(|a, b| a.link.file_name().cmp(&b.link.file_name()));
+        groups[slot] = items;
+    }
+    groups
+}
+
+#[cfg(test)]
+mod winx_tests {
+    #[test]
+    fn labels_strip_the_ordering_prefix() {
+        // The strip rule the enumerator applies, pinned against the shapes
+        // the stock Windows folders actually carry.
+        for (file_stem, expected) in [
+            ("01a - Windows PowerShell", "Windows PowerShell"),
+            ("1 - Run", "Run"),
+            ("04-1 - NetworkStatus", "NetworkStatus"),
+            ("Unprefixed", "Unprefixed"),
+        ] {
+            let stripped = file_stem
+                .split_once(" - ")
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or(file_stem.to_string());
+            assert_eq!(stripped, expected);
+        }
+    }
+}
+
 #[cfg(test)]
 mod url_tests {
     use super::{url_shortcut_location, url_shortcut_target};
