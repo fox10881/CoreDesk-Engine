@@ -14,5 +14,11 @@ path = "src/main.rs"
 coredesk-core = { path = "../core" }
 coredesk-platform = { path = "../platform" }
 
+[features]
+## Same flavour forwarding as `coredesk-app` — see `coredesk-core`'s `shell2`.
+## A shell2 watchdog must carry the 2.0 identity (pipes, mutexes) or it would
+## attach to a 1.x instance; the packaging build enables it explicitly.
+shell2 = ["coredesk-core/shell2"]
+
 [lints]
 workspace = true
