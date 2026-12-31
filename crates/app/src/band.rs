@@ -79,6 +79,8 @@ const TASK_ICON_DIP: f32 = 22.0;
 const TRAY_ICON_DIP: f32 = 18.0;
 /// Gap between tray icons in DIPs.
 const TRAY_GAP_DIP: f32 = 6.0;
+/// Overflow chevron width in DIPs — the strip-left doorway to hidden icons.
+const OVERFLOW_CHEVRON_DIP: f32 = 18.0;
 /// Breathing room between the tray strip and the clock.
 const TRAY_CLOCK_PAD_DIP: f32 = 8.0;
 /// A status-cluster glyph's edge in DIPs.
@@ -104,6 +106,8 @@ enum Region {
     Tray(usize),
     /// A system-status glyph — volume/network/battery.
     Status(StatusKind),
+    /// The tray-overflow chevron — hidden icons' only doorway.
+    Overflow,
 }
 
 /// The system indicators Win11 never exposes as tray icons — the band owns them.
@@ -160,6 +164,8 @@ const JL_CLOSE: usize = 13;
 /// Win+X menu ids start here — clear of every jump-list command above, with
 /// the flat item index encoded after the base.
 const WINX_BASE: usize = 100;
+/// Tray-overflow menu ids — the flat hidden-icon index follows the base.
+const OV_BASE: usize = 500;
 
 /// `WM_SYSCOMMAND` verbs the menu forwards to the task window (winuser.h).
 const SC_RESTORE_CMD: usize = 0xF120;
@@ -555,6 +561,36 @@ impl BandHost {
                         Some(0)
                     }
                     msg::WM_RBUTTONDOWN => Some(0),
+                    msg::WM_MBUTTONUP => {
+                        // The shell's middle-click contract: a new instance of
+                        // the app — the pin's link when the button is merged
+                        // (it carries the user's own arguments), the running
+                        // executable otherwise.
+                        let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
+                        let hit = c.region_at(x, y);
+                        let launch: Option<PathBuf> = match hit {
+                            Some(Region::Pin(i)) => c.pins.get(i).map(|p| p.link.clone()),
+                            Some(Region::Task(i)) => c.tasks.get(i).and_then(|t| {
+                                let merged = t.exe_path.as_ref().and_then(|exe| {
+                                    let exe = exe.to_string_lossy();
+                                    c.pins.iter().find_map(|p| {
+                                        p.target.as_ref().and_then(|target| {
+                                            target
+                                                .eq_ignore_ascii_case(&exe)
+                                                .then(|| p.link.clone())
+                                        })
+                                    })
+                                });
+                                merged.or_else(|| t.exe_path.clone())
+                            }),
+                            _ => None,
+                        };
+                        drop(c);
+                        if let Some(path) = launch {
+                            let _ = coredesk_platform::shell::shell_execute(&path, None, None);
+                        }
+                        Some(0)
+                    }
                     msg::WM_LBUTTONUP => {
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let hit = c.region_at(x, y);
@@ -595,6 +631,37 @@ impl BandHost {
                             if let Some(Region::NextPage(page, pages)) = hit {
                                 c.task_page = (page + 1) % pages;
                                 c.tick();
+                                return Some(0);
+                            }
+                            if hit == Some(Region::Overflow) {
+                                // Hidden tray icons, the honest baseline: a
+                                // menu of their tooltips, a click delivers a
+                                // left-click — the common need — and a grid
+                                // flyout can replace this once verified live.
+                                let hidden: Vec<coredesk_platform::trayhost::TrayIcon> =
+                                    c.tray_icons.iter().filter(|t| t.hidden).cloned().collect();
+                                drop(c);
+                                if !hidden.is_empty() {
+                                    let rows: Vec<(usize, String)> = hidden
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, t)| {
+                                            let label = if t.tip.trim().is_empty() {
+                                                format!("Tray icon {}", i + 1)
+                                            } else {
+                                                t.tip.clone()
+                                            };
+                                            (OV_BASE + i + 1, label)
+                                        })
+                                        .collect();
+                                    let cur = window::cursor_pos();
+                                    let pick = window::track_popup_menu(hwnd, cur.x, cur.y, &rows);
+                                    if pick > OV_BASE
+                                        && let Some(icon) = hidden.get(pick - OV_BASE - 1)
+                                    {
+                                        deliver_tray(icon, false);
+                                    }
+                                }
                                 return Some(0);
                             }
                             if let Some(Region::Pin(i)) = hit {
@@ -1184,7 +1251,10 @@ impl Core {
     /// as (tray_icons index, x), cluster slots as (kind, x), and the task area’s
     /// right edge. Paint and hit-testing both read it — a mismatch is a click that
     /// lands on the wrong icon.
-    fn right_layout(&self, width_dip: f32) -> (Vec<(usize, f32)>, Vec<(StatusKind, f32)>, f32) {
+    fn right_layout(
+        &self,
+        width_dip: f32,
+    ) -> (Vec<(usize, f32)>, Vec<(StatusKind, f32)>, f32, Option<f32>) {
         let clock_w = CLOCK_WIDTH_DIP;
         let mut kinds = vec![StatusKind::Network];
         if self.status.as_ref().is_some_and(|s| s.volume.is_some()) {
@@ -1224,7 +1294,14 @@ impl Core {
                 )
             })
             .collect();
-        (tray, cluster, tray_right - strip)
+        // Hidden icons get a chevron at the strip's left edge — their only
+        // doorway — and the task buttons must end before it, not before the
+        // strip. The chevron borrows its width from the task area, never
+        // from the icons: the visible strip keeps its exact positions.
+        let hidden_any = self.tray_icons.iter().any(|t| t.hidden);
+        let chevron = hidden_any.then_some(tray_right - strip - OVERFLOW_CHEVRON_DIP);
+        let task_end = chevron.unwrap_or(tray_right - strip);
+        (tray, cluster, task_end, chevron)
     }
 
     fn button_entries(&self) -> Vec<(ButtonId, Region)> {
@@ -1291,10 +1368,15 @@ impl Core {
             .map(|p| p.size_px().0 as f32 / scale)
             .unwrap_or(0.0);
         if x < width_dip - clock_w {
-            let (tray, cluster, task_end) = self.right_layout(width_dip);
+            let (tray, cluster, task_end, chevron) = self.right_layout(width_dip);
             let (left, button_w, buttons) = self.buttons(width_dip, task_end);
             if (left..left + start_w).contains(&x) {
                 return Some(Region::Start);
+            }
+            if let Some(cx) = chevron
+                && (cx..cx + OVERFLOW_CHEVRON_DIP).contains(&x)
+            {
+                return Some(Region::Overflow);
             }
             for (region, bx) in buttons {
                 if (bx..bx + button_w).contains(&x) {
@@ -1349,7 +1431,7 @@ impl Core {
         let w = self.window.as_ref()?;
         let scale = self.scale();
         let width_dip = panel.size_px().0 as f32 / scale;
-        let (_, _, task_end) = self.right_layout(width_dip);
+        let (_, _, task_end, _) = self.right_layout(width_dip);
         let (_, button_w, buttons) = self.buttons(width_dip, task_end);
         let bx = buttons.iter().find(|(r, _)| *r == region)?.1;
         let band = window::window_rect(w.hwnd());
@@ -1568,7 +1650,7 @@ impl Core {
             .as_ref()
             .map(|p| p.size_px().0 as f32 / self.scale())
             .unwrap_or(0.0);
-        let (tray_slots, cluster_slots, task_end) = self.right_layout(width_dip);
+        let (tray_slots, cluster_slots, task_end, chevron_x) = self.right_layout(width_dip);
         let (left, button_w, buttons) = self.buttons(width_dip, task_end);
         let pins = &self.pins;
         let (net_on, muted, _batt) = match self.status.as_ref() {
@@ -1745,8 +1827,37 @@ impl Core {
                     }
                 }
             }
-            // Tray icons then the status cluster — geometry precomputed by
+            // The overflow chevron first — hidden icons' doorway — then the
+            // tray icons and the status cluster; geometry is precomputed by
             // right_layout, the exact source the hit-test reads.
+            if let Some(cx) = chevron_x
+                && let Some(gfmt) = glyph_fmt.as_ref()
+            {
+                paint_button_chrome(
+                    s,
+                    cx,
+                    0.0,
+                    OVERFLOW_CHEVRON_DIP,
+                    h,
+                    &style,
+                    hover,
+                    pressed,
+                    Region::Overflow,
+                );
+                let ink = if style.ink_light {
+                    ColorF::new(0.96, 0.97, 0.98, 1.0)
+                } else {
+                    ColorF::new(0.08, 0.09, 0.11, 1.0)
+                };
+                if let Ok(ink_brush) = s.create_solid_brush(ink) {
+                    s.draw_text(
+                        "\u{E70E}",
+                        gfmt,
+                        &Rect::from_xywh(cx, 0.0, OVERFLOW_CHEVRON_DIP, h),
+                        &ink_brush,
+                    );
+                }
+            }
             for (idx, bx) in tray_slots.iter() {
                 let icon = &tray[*idx];
                 paint_button_chrome(
