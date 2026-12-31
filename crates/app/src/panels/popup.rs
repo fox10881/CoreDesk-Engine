@@ -11,6 +11,70 @@ use coredesk_render::{
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 use windows_core::Result;
 
+/// The three actions the start-menu power flyout offers.
+#[derive(Clone, Copy, PartialEq)]
+pub enum PowerAction {
+    Sleep,
+    Shutdown,
+    Restart,
+}
+
+impl PowerAction {
+    fn glyph(self) -> &'static str {
+        match self {
+            Self::Sleep => "\u{E708}",
+            Self::Shutdown => "\u{E7E8}",
+            Self::Restart => "\u{E777}",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sleep => "Sleep",
+            Self::Shutdown => "Shut down",
+            Self::Restart => "Restart",
+        }
+    }
+    /// Executes the action immediately — the confirm step in the menu is the
+    /// safety, so no `/t` grace period rides along.
+    fn run(self) {
+        match self {
+            Self::Sleep => {
+                let _ = coredesk_platform::power::sleep();
+            }
+            Self::Shutdown | Self::Restart => {
+                let mut command = std::process::Command::new("shutdown.exe");
+                command.args([if self == Self::Restart { "/r" } else { "/s" }, "/t", "0"]);
+                let _ = command.spawn();
+            }
+        }
+    }
+}
+
+fn power_actions() -> [PowerAction; 3] {
+    [
+        PowerAction::Sleep,
+        PowerAction::Shutdown,
+        PowerAction::Restart,
+    ]
+}
+
+/// The power flyout's frame: right edge aligned under the power button,
+/// bottom edge just above the panel's account strip.
+fn power_menu_rect(w: f32, h: f32) -> Rect {
+    let width = 210.;
+    let height = 3. * 38. + 12.;
+    Rect::from_xywh(w - 46. - width, h - 76. - height - 6., width, height)
+}
+
+fn power_row_rect(menu: Rect, i: usize) -> Rect {
+    Rect::from_xywh(
+        menu.left + 6.,
+        menu.top + 6. + 38. * i as f32,
+        menu.right - menu.left - 12.,
+        38.,
+    )
+}
+
 pub struct Popup {
     pub kind: PreviewPanel,
     pub window: Rc<Window>,
@@ -33,7 +97,7 @@ struct View {
     query: String,
     pinned_only: bool,
     power_menu: bool,
-    power_confirm: Option<bool>,
+    power_confirm: Option<PowerAction>,
     search_focused: bool,
     pins: Rc<RefCell<Vec<PathBuf>>>,
     pins_dir: Option<PathBuf>,
@@ -415,30 +479,32 @@ impl Popup {
                                 }
                                 v.cursor = None;
                                 v.hover = hit;
-                            } else if v.power_menu
-                                && (v.height - 150. ..v.height - 82.).contains(&y)
-                            {
-                                if let Some(restart) = v.power_confirm.take() {
-                                    if (v.height - 136. ..v.height - 94.).contains(&y)
-                                        && x < v.width / 2.
-                                    {
+                            } else if v.power_menu && {
+                                let menu = power_menu_rect(v.width, v.height);
+                                x >= menu.left && x < menu.right && y >= menu.top && y < menu.bottom
+                            } {
+                                let menu = power_menu_rect(v.width, v.height);
+                                let hit_row = (0..3).find(|i| {
+                                    let r = power_row_rect(menu, *i);
+                                    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+                                });
+                                // A click inside the frame but between rows is
+                                // swallowed rather than falling through to a
+                                // launcher hit-test.
+                                if let Some(i) = hit_row {
+                                    let action = power_actions()[i];
+                                    // Sleep fires on one tap like the shell's own
+                                    // menu — waking is one key away. The destructive
+                                    // two arm first: never on a single click.
+                                    let instant = action == PowerAction::Sleep;
+                                    if instant || v.power_confirm == Some(action) {
                                         v.power_menu = false;
-                                        let mut command =
-                                            std::process::Command::new("shutdown.exe");
-                                        command.args([
-                                            if restart { "/r" } else { "/s" },
-                                            "/t",
-                                            "60",
-                                            "/c",
-                                            "CoreDesk preview power action",
-                                        ]);
-                                        let _ = command.spawn();
+                                        v.power_confirm = None;
+                                        action.run();
                                         close = true;
+                                    } else {
+                                        v.power_confirm = Some(action);
                                     }
-                                } else if x < v.width / 2. {
-                                    v.power_confirm = Some(true);
-                                } else {
-                                    v.power_confirm = Some(false);
                                 }
                             } else if x > v.width - 50. && y < 60. {
                                 close = true
@@ -828,22 +894,43 @@ impl View {
                 s.draw_text(g, &icon, &area, &ink);
             }
             if self.power_menu {
-                let menu = rect(mid - 142., h - 150., 284., 68.);
+                let menu = power_menu_rect(w, h);
                 let g = self.glass;
                 let base = s.create_solid_brush(ColorF::new(g.r, g.g, g.b, 0.97))?;
                 s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &base);
                 s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &tint);
                 super::outline(s, menu, self.radius)?;
-                s.draw_text(
-                    if self.power_confirm.is_some() {
-                        "Confirm       Cancel"
+                let left = TextFormat::new("Segoe UI", 12.)?.with_alignment(TextAlignment::Leading);
+                for (i, action) in power_actions().into_iter().enumerate() {
+                    let row = power_row_rect(menu, i);
+                    let armed = self.power_confirm == Some(action);
+                    if armed {
+                        let hl = s.create_solid_brush(ColorF::new(1., 1., 1., 0.12))?;
+                        s.fill_rounded_rect(&RoundedRect::uniform(row, 8.), &hl);
+                    }
+                    s.draw_text(
+                        action.glyph(),
+                        &icon,
+                        &rect(row.left + 2., row.top, 36., row.bottom - row.top),
+                        &ink,
+                    );
+                    let label = if armed {
+                        format!("{}?", action.label())
                     } else {
-                        "Restart       Shut down"
-                    },
-                    &normal,
-                    &rect(mid - 125., h - 136., 250., 42.),
-                    &ink,
-                );
+                        action.label().to_string()
+                    };
+                    s.draw_text(
+                        &label,
+                        &left,
+                        &rect(
+                            row.left + 40.,
+                            row.top,
+                            row.right - row.left - 44.,
+                            row.bottom - row.top,
+                        ),
+                        &ink,
+                    );
+                }
             }
             Ok(())
         })?;

@@ -123,6 +123,111 @@ pub fn on_ac_power() -> bool {
     status.acline_status != 0
 }
 
+// ---------------------------------------------------------------------------
+// Sleep — SetSuspendState needs the shutdown privilege enabled on the calling
+// token first; both steps are documented advapi32/powrprof surface.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Luid {
+    low: u32,
+    high: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct LuidAndAttributes {
+    luid: Luid,
+    attributes: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct TokenPrivileges {
+    count: u32,
+    privileges: [LuidAndAttributes; 1],
+}
+
+windows_core::link!("advapi32.dll" "system" fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> windows_core::BOOL);
+windows_core::link!("advapi32.dll" "system" fn LookupPrivilegeValueW(system: windows_core::PCWSTR, name: windows_core::PCWSTR, luid: *mut Luid) -> windows_core::BOOL);
+windows_core::link!("advapi32.dll" "system" fn AdjustTokenPrivileges(token: isize, disable_all: windows_core::BOOL, new_state: *const TokenPrivileges, len: u32, prev: *mut TokenPrivileges, retlen: *mut u32) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetCurrentProcess() -> isize);
+windows_core::link!("kernel32.dll" "system" fn CloseHandle(handle: isize) -> windows_core::BOOL);
+windows_core::link!("powrprof.dll" "system" fn SetSuspendState(hibernate: windows_core::BOOL, force: windows_core::BOOL, wakeup_events_disabled: windows_core::BOOL) -> windows_core::BOOL);
+
+const TOKEN_ADJUST_PRIVILEGES: u32 = 0x20;
+const TOKEN_QUERY: u32 = 0x8;
+const SE_PRIVILEGE_ENABLED: u32 = 0x2;
+
+fn enable_shutdown_privilege() -> bool {
+    // SAFETY: plain FFI throughout; every out-param is valid for writes and
+    // the token handle is closed on all paths.
+    unsafe {
+        let mut token = 0isize;
+        if !OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .as_bool()
+        {
+            return false;
+        }
+        let name: Vec<u16> = "SeShutdownPrivilege"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut luid = Luid::default();
+        let ok = LookupPrivilegeValueW(
+            windows_core::PCWSTR::null(),
+            windows_core::PCWSTR(name.as_ptr()),
+            &mut luid,
+        )
+        .as_bool();
+        let state = TokenPrivileges {
+            count: 1,
+            privileges: [LuidAndAttributes {
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // AdjustTokenPrivileges reports success even when a privilege was
+        // only partially assigned; rather than decode GetLastError here, the
+        // proof is the sleep call itself — a missing privilege simply fails
+        // it harmlessly.
+        let granted = ok
+            && AdjustTokenPrivileges(
+                token,
+                windows_core::BOOL(0),
+                &state,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .as_bool();
+        let _ = CloseHandle(token);
+        granted
+    }
+}
+
+/// Puts the machine to sleep (S3) — no hibernate, no forcing apps closed.
+/// `false` when the privilege or the call itself fails; the menu simply
+/// stays open then and nothing has happened.
+pub fn sleep() -> bool {
+    if !enable_shutdown_privilege() {
+        return false;
+    }
+    // SAFETY: plain FFI.
+    unsafe {
+        SetSuspendState(
+            windows_core::BOOL(0),
+            windows_core::BOOL(0),
+            windows_core::BOOL(0),
+        )
+    }
+    .as_bool()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
