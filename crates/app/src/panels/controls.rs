@@ -1,5 +1,5 @@
 //! Preview-only system controls. Reading the panel never writes to an endpoint.
-use coredesk_platform::{HWND, msg, status, window, wlan};
+use coredesk_platform::{HWND, msg, power, status, window, wlan};
 use coredesk_render::{ColorF, DrawingSession, Rect, RoundedRect, TextFormat};
 use windows::Win32::{
     Media::Audio::{
@@ -41,6 +41,7 @@ impl Snapshot {
 enum Page {
     Main,
     WiFi,
+    Power,
 }
 
 pub struct Controls {
@@ -58,6 +59,10 @@ pub struct Controls {
     /// request — painted as "Connecting…" until the scan list's connected
     /// flag confirms it, abandoned after fifteen seconds.
     connecting: Option<(String, std::time::Instant)>,
+    /// The configured power mode for the source the machine is on.
+    power_mode: Option<power::PowerMode>,
+    /// AC/DC at panel-open time — the mode written back uses the same source.
+    power_ac: bool,
 }
 
 fn level_at(x: f32, w: f32) -> u8 {
@@ -97,6 +102,8 @@ impl Controls {
             networks: Vec::new(),
             scan_tick: 0,
             connecting: None,
+            power_mode: None,
+            power_ac: power::on_ac_power(),
         }
     }
     pub fn refresh(&mut self) -> bool {
@@ -161,6 +168,9 @@ impl Controls {
         if self.page == Page::WiFi {
             return Some(self.handle_wifi(hwnd, m, wp, x, y));
         }
+        if self.page == Page::Power {
+            return Some(self.handle_power(m, x, y));
+        }
         Some(match m {
             msg::WM_KEYDOWN if matches!(wp, 37..=40) => {
                 let level = self.state.audio?.0;
@@ -198,17 +208,25 @@ impl Controls {
                 if let Some(i) = (0..6).find(|i| {
                     let r = tile(*i);
                     x >= r.left && x < r.right && y >= r.top && y < r.bottom + 27.
-                }) && i == 0
-                {
-                    // The benchmark tile opens our own networks page — scan
-                    // data is freshest when the page opens.
-                    self.page = Page::WiFi;
-                    self.scan_tick = 0;
-                    if let (Some(wlan), Some(iface)) = (self.wlan.as_ref(), self.iface.as_ref()) {
-                        wlan.scan(iface);
+                }) {
+                    if i == 0 {
+                        // The benchmark tile opens our own networks page — scan
+                        // data is freshest when the page opens.
+                        self.page = Page::WiFi;
+                        self.scan_tick = 0;
+                        if let (Some(wlan), Some(iface)) = (self.wlan.as_ref(), self.iface.as_ref())
+                        {
+                            wlan.scan(iface);
+                        }
+                        self.refresh_networks();
+                        return Some(Response::Paint);
                     }
-                    self.refresh_networks();
-                    return Some(Response::Paint);
+                    if i == 3 {
+                        self.power_mode = power::user_power_mode(self.power_ac);
+                        self.power_ac = power::on_ac_power();
+                        self.page = Page::Power;
+                        return Some(Response::Paint);
+                    }
                 }
                 let page = if let Some(i) = (0..6).find(|i| {
                     let r = tile(*i);
@@ -235,6 +253,39 @@ impl Controls {
             _ => return None,
         })
     }
+    /// Row geometry of the power page — same rhythm as the networks rows.
+    fn power_row(i: usize) -> Rect {
+        Rect::from_xywh(12., 56. + 44. * i as f32, 336., 40.)
+    }
+
+    /// Input on the power page: back chevron returns, a row votes its mode.
+    fn handle_power(&mut self, m: u32, x: f32, y: f32) -> Response {
+        if m != msg::WM_LBUTTONUP {
+            return Response::Ignore;
+        }
+        if x < 52. && y < 52. {
+            self.page = Page::Main;
+            return Response::Paint;
+        }
+        let modes = [
+            power::PowerMode::BestEfficiency,
+            power::PowerMode::Balanced,
+            power::PowerMode::BestPerformance,
+        ];
+        let row = (0..3).find(|i| {
+            let r = Self::power_row(*i);
+            x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        });
+        let Some(i) = row else {
+            return Response::Ignore;
+        };
+        // The vote writes through the documented setter; the painted state
+        // follows what the machine reports, not what was clicked.
+        power::set_user_power_mode(self.power_ac, modes[i]);
+        self.power_mode = power::user_power_mode(self.power_ac);
+        Response::Paint
+    }
+
     /// Row geometry of the networks page — one source for paint and input.
     fn wifi_row(i: usize) -> Rect {
         Rect::from_xywh(12., 56. + 44. * i as f32, 336., 40.)
@@ -300,6 +351,9 @@ impl Controls {
         let label = format("Segoe UI", 12.)?;
         if self.page == Page::WiFi {
             return self.paint_wifi(s, w, h, radius);
+        }
+        if self.page == Page::Power {
+            return self.paint_power(s, w, h, radius);
         }
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let black = s.create_solid_brush(ColorF::new(0., 0., 0., 1.))?;
@@ -401,6 +455,97 @@ impl Controls {
 }
 
 impl Controls {
+    /// The power page: the three overlay modes the shell's own battery
+    /// flyout offers, the machine's vote checkmarked.
+    fn paint_power(
+        &self,
+        s: &DrawingSession<'_>,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> windows_core::Result<()> {
+        use coredesk_render::{ParagraphAlignment, TextAlignment};
+        let centered = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Center)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let left = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Leading)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let icon = centered("Segoe Fluent Icons", 16.)?;
+        let title = left("Segoe UI", 14.)?;
+        let label = left("Segoe UI", 13.)?;
+        let detail = left("Segoe UI", 11.)?;
+        let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
+        let dim = s.create_solid_brush(ColorF::new(0.72, 0.72, 0.74, 1.))?;
+        let row_fill = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
+        let live = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
+        let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
+        let rect = Rect::from_xywh;
+        super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
+
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(rect(10., 10., 36., 36.), radius),
+            &row_fill,
+        );
+        s.draw_text("\u{E72B}", &icon, &rect(10., 10., 36., 36.), &ink);
+        s.draw_text("Power mode", &title, &rect(54., 10., 200., 36.), &ink);
+        s.fill_rect(&rect(0., 52.5, w, 1.), &line);
+
+        let modes = [
+            power::PowerMode::BestEfficiency,
+            power::PowerMode::Balanced,
+            power::PowerMode::BestPerformance,
+        ];
+        let glyphs = ["\u{E9F5}", "\u{E83F}", "\u{E945}"];
+        let details = [
+            "Longer battery life, reduced performance",
+            "Balance of performance and energy use",
+            "Most performance, higher energy use",
+        ];
+        for (i, mode) in modes.iter().enumerate() {
+            let r = Self::power_row(i);
+            let active = self.power_mode == Some(*mode);
+            s.fill_rounded_rect(
+                &RoundedRect::uniform(r, 8.),
+                if active { &live } else { &row_fill },
+            );
+            s.draw_text(glyphs[i], &icon, &rect(r.left + 4., r.top, 36., 40.), &ink);
+            s.draw_text(
+                mode.label(),
+                &label,
+                &rect(r.left + 44., r.top, 220., 20.),
+                &ink,
+            );
+            s.draw_text(
+                details[i],
+                &detail,
+                &rect(r.left + 44., r.top + 19., 250., 19.),
+                &dim,
+            );
+            if active {
+                s.draw_text(
+                    "\u{E73E}",
+                    &icon,
+                    &rect(r.right - 36., r.top, 32., 40.),
+                    &ink,
+                );
+            }
+        }
+        let source = if self.power_ac {
+            "Applies while plugged in"
+        } else {
+            "Applies on battery"
+        };
+        s.draw_text(source, &detail, &rect(12., h - 32., w - 24., 22.), &dim);
+        Ok(())
+    }
+
     /// The networks page: header with a back chevron, then up to six rows —
     /// signal glyph, ssid, state line — over the panel's own glass.
     fn paint_wifi(
