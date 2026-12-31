@@ -1073,8 +1073,17 @@ impl App {
         let Some(b) = &self.band else { return };
         if b.is_open() {
             b.apply(style, image);
-        } else if let Err(e) = b.open(style, image, dir) {
-            tracing::error!(error = %e, "native band failed — taskbar left visible");
+        } else {
+            let Some(pid) =
+                crate::anchor::spawn_watchdog_process(&crate::anchor::icon_marker_path(&dir))
+            else {
+                tracing::error!("native band disabled: watchdog unavailable");
+                return;
+            };
+            let ready = format!("CoreDeskEngine.Guard.{}.{}", std::process::id(), pid);
+            if let Err(e) = b.open(style, image, dir, ready) {
+                tracing::error!(error = %e, "native band failed — taskbar left visible");
+            }
         }
     }
 

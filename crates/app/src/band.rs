@@ -34,7 +34,18 @@ use coredesk_render::{
 use windows_composition::{ContainerVisual, DesktopWindowTarget};
 use windows_core::Result;
 
-use crate::commands::{Command, CommandQueue};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PreviewPanel {
+    Start,
+    Notifications,
+    Controls,
+}
+
+pub trait BandEvents {
+    fn window_gone(&self, hwnd: HWND);
+    fn device_lost(&self);
+    fn preview_panel(&self, _bar: HWND, _panel: PreviewPanel) {}
+}
 
 pub const BAND_CLASS: &str = "CoreDeskEngine.NativeBand";
 
@@ -84,6 +95,8 @@ enum Region {
     Bar,
     /// A task button — the payload indexes `Core::tasks` at hit time.
     Task(usize),
+    Pin(usize),
+    NextPage(usize, usize),
     /// A tray icon — indexes `Core::tray_icons`.
     Tray(usize),
     /// A system-status glyph — volume/network/battery.
@@ -108,6 +121,37 @@ struct StatusState {
     polled_at: std::time::Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ButtonId {
+    Pin(usize),
+    Window(HWND),
+}
+
+fn move_button(order: &mut Vec<ButtonId>, from: ButtonId, to: ButtonId) {
+    if let (Some(a), Some(b)) = (
+        order.iter().position(|id| *id == from),
+        order.iter().position(|id| *id == to),
+    ) {
+        let item = order.remove(a);
+        order.insert(b, item);
+    }
+}
+
+#[test]
+fn drag_moves_without_swapping_neighbors_or_resurrecting_closed_buttons() {
+    use ButtonId::Pin;
+    let mut order = vec![Pin(0), Pin(1), Pin(2)];
+    move_button(&mut order, Pin(0), Pin(2));
+    move_button(&mut order, Pin(8), Pin(0));
+    assert_eq!(order, [Pin(1), Pin(2), Pin(0)]);
+}
+
+struct Pin {
+    link: PathBuf,
+    target: Option<String>,
+    key: String,
+}
+
 struct Core {
     window: Option<Window>,
     _target: Option<DesktopWindowTarget>,
@@ -130,8 +174,13 @@ struct Core {
     /// Explorer's fresh taskbar is re-hidden within half a second wherever
     /// it appears. Restored when the window closes.
     hidden: Option<coredesk_platform::taskbar_hide::HiddenTaskbars>,
-    config_dir: PathBuf,
-    queue: CommandQueue,
+    preview: bool,
+    pins: Vec<Pin>,
+    task_page: usize,
+    button_order: Vec<ButtonId>,
+    preview_regions: Vec<RECT>,
+    guard: Option<String>,
+    events: Box<dyn BandEvents>,
     dpi: u32,
     device_lost: bool,
     /// The live task list feeding the middle strip — refreshed on the 500 ms
@@ -170,7 +219,11 @@ impl BandHost {
         WindowClass::register(BAND_CLASS, ClassOptions::default())
     }
 
-    pub fn new(class: WindowClass, stack: Rc<RenderStack>, queue: CommandQueue) -> Self {
+    pub fn new(
+        class: WindowClass,
+        stack: Rc<RenderStack>,
+        events: impl BandEvents + 'static,
+    ) -> Self {
         Self {
             class,
             stack,
@@ -188,8 +241,13 @@ impl BandHost {
                 pressed: None,
                 occluded: false,
                 hidden: None,
-                config_dir: PathBuf::new(),
-                queue,
+                preview: false,
+                pins: Vec::new(),
+                task_page: 0,
+                button_order: Vec::new(),
+                preview_regions: Vec::new(),
+                guard: None,
+                events: Box::new(events),
                 dpi: 96,
                 device_lost: false,
                 tasks: Vec::new(),
@@ -206,7 +264,8 @@ impl BandHost {
     }
 
     pub fn is_open(&self) -> bool {
-        self.core.borrow().window.is_some()
+        let c = self.core.borrow();
+        c.window.is_some() && (c.preview || c.guard.is_some())
     }
 
     /// Opens the band over the strip the hidden taskbar reserves, then hides
@@ -220,11 +279,54 @@ impl BandHost {
         style: BandStyle,
         image_path: Option<PathBuf>,
         config_dir: PathBuf,
+        ready: String,
+    ) -> Result<()> {
+        self.open_surface(style, image_path, Some((config_dir, ready)))
+    }
+
+    /// Standalone preview never takes ownership of Explorer's strip or icons.
+    #[allow(dead_code)]
+    pub fn preview(
+        &self,
+        style: BandStyle,
+        image: Option<PathBuf>,
+        links: Vec<PathBuf>,
+    ) -> Result<()> {
+        self.open_surface(style, image, None)?;
+        let mut c = self.core.borrow_mut();
+        let size = (TASK_ICON_DIP * c.scale()).round() as u32;
+        for link in links {
+            let Ok(img) = coredesk_platform::shell::shell_image(&link, size, true) else {
+                continue;
+            };
+            let key = format!("pin:{}", link.display());
+            let target = coredesk_platform::shell::shortcut_target(&link);
+            c.icons.insert(
+                key.clone(),
+                Some(coredesk_render::Image {
+                    width: img.width,
+                    height: img.height,
+                    bgra: img.bgra,
+                }),
+            );
+            c.pins.push(Pin { link, target, key });
+        }
+        c.refresh_tasks();
+        c.refresh_status();
+        c.tick();
+        Ok(())
+    }
+
+    fn open_surface(
+        &self,
+        style: BandStyle,
+        image_path: Option<PathBuf>,
+        config_dir: Option<(PathBuf, String)>,
     ) -> Result<()> {
         self.close();
         {
             let mut c = self.core.borrow_mut();
-            c.config_dir = config_dir;
+            c.preview = config_dir.is_none();
             c.style = style;
             c.start_path = image_path;
             c.start_img = c
@@ -238,7 +340,7 @@ impl BandHost {
             c.occluded = false;
         }
 
-        let Some(rect) = band_rect(self.core.borrow().dpi) else {
+        let Some(rect) = self.core.borrow().surface_rect() else {
             tracing::warn!("band: no taskbar strip found — not spawned");
             return Ok(());
         };
@@ -276,7 +378,15 @@ impl BandHost {
                     msg::WM_LBUTTONDOWN => {
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let region = c.region_at(x, y);
+                        if c.preview && matches!(region, Some(Region::Pin(_) | Region::Task(_))) {
+                            window::set_capture(hwnd);
+                        }
                         c.pressed = region;
+                        c.tick();
+                        Some(0)
+                    }
+                    msg::WM_CAPTURECHANGED if c.preview => {
+                        c.pressed = None;
                         c.tick();
                         Some(0)
                     }
@@ -285,8 +395,54 @@ impl BandHost {
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let hit = c.region_at(x, y);
                         let was = c.pressed.take();
+                        if c.preview && window::get_capture() == hwnd {
+                            window::release_capture();
+                            let height = c.panel.as_ref().map_or(0, |p| p.size_px().1);
+                            if y < 0.0 || y >= height as f32 {
+                                c.tick();
+                                return Some(0);
+                            }
+                            if was != hit {
+                                let entries = c.preview_entries();
+                                let id = |region| {
+                                    entries
+                                        .iter()
+                                        .find(|(_, r)| Some(*r) == region)
+                                        .map(|(id, _)| *id)
+                                };
+                                if let (Some(from), Some(to)) = (id(was), id(hit)) {
+                                    c.button_order = entries.iter().map(|(id, _)| *id).collect();
+                                    move_button(&mut c.button_order, from, to);
+                                }
+                            }
+                        }
                         c.tick();
                         if was.is_some() && was == hit {
+                            if c.preview
+                                && let Some(panel) = match hit {
+                                    Some(Region::Start) => Some(PreviewPanel::Start),
+                                    Some(Region::Clock) => Some(PreviewPanel::Notifications),
+                                    Some(Region::Status(_)) => Some(PreviewPanel::Controls),
+                                    _ => None,
+                                }
+                            {
+                                c.events.preview_panel(hwnd, panel);
+                                return Some(0);
+                            }
+                            if let Some(Region::NextPage(page, pages)) = hit {
+                                c.task_page = (page + 1) % pages;
+                                c.tick();
+                                return Some(0);
+                            }
+                            if let Some(Region::Pin(i)) = hit {
+                                let path = c.pins.get(i).map(|p| p.link.clone());
+                                drop(c);
+                                if let Some(path) = path {
+                                    let _ =
+                                        coredesk_platform::shell::shell_execute(&path, None, None);
+                                }
+                                return Some(0);
+                            }
                             let task = match hit {
                                 Some(Region::Task(i)) => c
                                     .tasks
@@ -298,13 +454,23 @@ impl BandHost {
                                 Some(Region::Tray(i)) => c.tray_icons.get(i).cloned(),
                                 _ => None,
                             };
+                            let minimize = c.preview
+                                && task.as_ref().is_some_and(|(w, minimized, _)| {
+                                    !minimized && *w == window::foreground()
+                                });
                             drop(c);
-                            if let Some(icon) = tray {
+                            if minimize && let Some((w, _, _)) = task.as_ref() {
+                                window::minimize(*w);
+                            } else if let Some(icon) = tray {
                                 deliver_tray(&icon, false);
                             } else {
                                 activate(hit, hwnd, task);
                             }
                         }
+                        Some(0)
+                    }
+                    msg::WM_RBUTTONUP | msg::WM_CLOSE if c.preview => {
+                        window::post_quit(0);
                         Some(0)
                     }
                     msg::WM_RBUTTONUP => {
@@ -339,12 +505,19 @@ impl BandHost {
                             r.right - r.left,
                             r.bottom - r.top,
                         );
+                        if c.preview {
+                            c.preview_regions.clear();
+                            c.icons.retain(|key, _| key.starts_with("pin:"));
+                            c.icon_bmps.clear();
+                            c.reposition();
+                            c.tick();
+                        }
                         Some(0)
                     }
                     msg::WM_ERASEBKGND => Some(1),
                     msg::WM_DESTROY => {
                         c.window = None;
-                        c.queue.push(Command::WindowGone(hwnd));
+                        c.events.window_gone(hwnd);
                         Some(0)
                     }
                     _ => None,
@@ -366,7 +539,9 @@ impl BandHost {
         // under our alpha-blended surface — the tint itself is painted by
         // the panel, so the accent runs tintless. If the policy is a no-op
         // on some build the fill alone still reads as dark glass.
-        coredesk_platform::dwm::sync_app_glass(hwnd, "acrylic", None);
+        if config_dir.is_some() {
+            coredesk_platform::dwm::sync_app_glass(hwnd, "acrylic", None);
+        }
 
         // Composition tree: target → container → Panel sprite (the effects
         // overlay's exact shape — alpha comes from the visual).
@@ -401,6 +576,20 @@ impl BandHost {
         w.set_timer(TIMER_TRACK, TRACK_MS);
         drop(c);
         self.core.borrow_mut().tick();
+        let Some((dir, ready)) = config_dir else {
+            return Ok(());
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !window::SingleInstance::ready_signal(&ready) {
+            if std::time::Instant::now() >= deadline {
+                self.close();
+                return Err(windows_core::Error::new(
+                    windows_core::HRESULT(0x800705B4u32 as i32),
+                    "watchdog did not confirm readiness",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         // The tray MITM host rides the band's lifetime — same thread, same
         // pump. Created before the hide so apps answering its TaskbarCreated
         // broadcast already find us first in the z-order; a creation failure
@@ -414,10 +603,18 @@ impl BandHost {
                 }
             }
         }
+        // Creating the tray can pump messages. Recheck immediately before hiding.
+        if !window::SingleInstance::ready_signal(&ready) {
+            self.close();
+            return Err(windows_core::Error::new(
+                windows_core::HRESULT(0x80004005u32 as i32),
+                "watchdog exited before hide",
+            ));
+        }
+        self.core.borrow_mut().guard = Some(ready);
         // The band is up and covering the strip — now the real taskbar's
         // pixels go. A hide failure is not cosmetic (two bars at once), so
         // the band closes back down and the error propagates.
-        let dir = self.core.borrow().config_dir.clone();
         match coredesk_platform::taskbar_hide::HiddenTaskbars::hide(
             &dir,
             coredesk_platform::process::current_pid(),
@@ -461,6 +658,8 @@ impl BandHost {
             && p.recreate(&self.stack).is_ok()
         {
             c.start_bmp = None;
+            c.icon_bmps.clear();
+            c.tray_bmps.clear();
             c.device_lost = false;
             c.tick();
         }
@@ -483,7 +682,13 @@ impl BandHost {
         c.occluded = false;
         // The tray host dies with the band — dropping the last Rc destroys
         // its window, which un-wins the FindWindow race for Explorer again.
+        c.pins.clear();
+        c.task_page = 0;
+        c.button_order.clear();
+        c.preview_regions.clear();
+        c.guard = None;
         c.tray_host = None;
+        c.icon_bmps.clear();
         c.tray_icons.clear();
         c.tray_pix.clear();
         c.tray_bmps.clear();
@@ -526,7 +731,7 @@ fn band_rect(dpi: u32) -> Option<(i32, i32, i32, i32)> {
 /// Decodes the themed start image scaled to the button's pixel box.
 fn decode_start_image(path: &std::path::Path, dpi: u32) -> Option<coredesk_render::Image> {
     let scale = dpi.max(96) as f32 / 96.0;
-    let px = (28.0 * scale).ceil() as u32;
+    let px = (44.0 * scale).ceil() as u32;
     match coredesk_platform::wallpaper::decode_scaled(path, px, px) {
         Ok(d) => Some(coredesk_render::Image {
             width: d.width,
@@ -636,25 +841,86 @@ fn activate(region: Option<Region>, hwnd: HWND, task: Option<(HWND, bool, String
     }
 }
 
+// Only painted buttons may receive input, even with many open windows.
+fn task_slots(start: f32, end: f32, count: usize) -> impl Iterator<Item = (usize, f32)> {
+    (0..count)
+        .map(move |i| {
+            (
+                i,
+                start + TASK_BTN_GAP_DIP + i as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP),
+            )
+        })
+        .take_while(move |(_, x)| x + TASK_BTN_WIDTH_DIP <= end)
+}
+
+#[test]
+fn crowded_band_reserves_tray_and_status_before_assigning_tasks() {
+    let end = 1280.0
+        - CLOCK_WIDTH_DIP
+        - TRAY_CLOCK_PAD_DIP
+        - 2.0 * (STATUS_ICON_DIP + STATUS_GAP_DIP)
+        - TRAY_CLUSTER_PAD_DIP
+        - 3.0 * (TRAY_ICON_DIP + TRAY_GAP_DIP);
+    assert_eq!(task_slots(48.0, end, 20).count(), 5);
+    assert_eq!(task_slots(48.0, 222.0, 1).count(), 1);
+    assert_eq!(task_slots(48.0, 221.0, 1).count(), 0);
+}
+
+// Reserve the last slot for cycling only if the strip actually overflows.
+fn task_page(mut entries: Vec<Region>, capacity: usize, requested: usize) -> Vec<Region> {
+    if entries.len() <= capacity || capacity < 2 {
+        entries.truncate(capacity);
+        return entries;
+    }
+    let per_page = capacity - 1;
+    let pages = entries.len().div_ceil(per_page);
+    let page = requested.min(pages - 1);
+    let mut slice: Vec<_> = entries
+        .into_iter()
+        .skip(page * per_page)
+        .take(per_page)
+        .collect();
+    slice.push(Region::NextPage(page, pages));
+    slice
+}
+
+#[test]
+fn overflow_preserves_every_window_and_clamps_after_close() {
+    let tasks: Vec<_> = (0..9).map(Region::Task).collect();
+    let all: Vec<_> = (0..3)
+        .flat_map(|p| task_page(tasks.clone(), 4, p))
+        .filter(|r| matches!(r, Region::Task(_)))
+        .collect();
+    assert_eq!(all, tasks);
+    assert_eq!(
+        task_page(tasks.clone(), 4, 10).last(),
+        Some(&Region::NextPage(2, 3))
+    );
+    assert_eq!(task_page(tasks.clone(), 9, 2), tasks);
+    assert!(task_page(tasks, 0, 0).is_empty());
+}
+
 impl Core {
+    fn surface_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        if !self.preview {
+            return band_rect(self.dpi);
+        }
+        let monitor = monitors::enumerate().into_iter().find(|m| m.primary)?;
+        let work = monitor.work_area;
+        let gap = (8.0 * monitor.scale()).round() as i32;
+        let height = (FALLBACK_HEIGHT_DIP * monitor.scale()).round() as i32;
+        let width = work.right - work.left - 2 * gap;
+        let top = work.bottom - gap - height;
+        (width > 0 && top >= work.top).then_some((work.left + gap, top, width, height))
+    }
+
     fn scale(&self) -> f32 {
         self.dpi.max(96) as f32 / 96.0
     }
 
-    /// Layout in DIPs: start button width, clock strip width.
-    fn layout(&self) -> (f32, f32) {
-        (self.style.start_width, CLOCK_WIDTH_DIP)
-    }
-
-    /// The x a task button starts at, in DIPs.
-    fn task_x(&self, idx: usize) -> f32 {
-        let (start_w, _) = self.layout();
-        start_w + TASK_BTN_GAP_DIP + idx as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP)
-    }
-
     /// One source of truth for the right strip's geometry in DIPs: tray slots
-    /// as (tray_icons index, x), cluster slots as (kind, x), and the clock's
-    /// width. Paint and hit-testing both read it — a mismatch is a click that
+    /// as (tray_icons index, x), cluster slots as (kind, x), and the task area’s
+    /// right edge. Paint and hit-testing both read it — a mismatch is a click that
     /// lands on the wrong icon.
     fn right_layout(&self, width_dip: f32) -> (Vec<(usize, f32)>, Vec<(StatusKind, f32)>, f32) {
         let clock_w = CLOCK_WIDTH_DIP;
@@ -696,46 +962,99 @@ impl Core {
                 )
             })
             .collect();
-        (tray, cluster, clock_w)
+        (tray, cluster, tray_right - strip)
+    }
+
+    fn preview_entries(&self) -> Vec<(ButtonId, Region)> {
+        let mut entries = Vec::new();
+        for (i, pin) in self.pins.iter().enumerate() {
+            let running = pin.target.as_ref().and_then(|target| {
+                self.tasks.iter().position(|task| {
+                    task.exe_path
+                        .as_ref()
+                        .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(target))
+                })
+            });
+            let region = match running {
+                Some(n) if !entries.iter().any(|(_, r)| *r == Region::Task(n)) => Region::Task(n),
+                _ => Region::Pin(i),
+            };
+            entries.push((ButtonId::Pin(i), region));
+        }
+        for i in 0..self.tasks.len() {
+            if !entries.iter().any(|(_, r)| *r == Region::Task(i)) {
+                entries.push((ButtonId::Window(self.tasks[i].hwnd), Region::Task(i)));
+            }
+        }
+        if !self.button_order.is_empty() {
+            entries.sort_by_key(|(id, _)| {
+                self.button_order
+                    .iter()
+                    .position(|k| k == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        entries
+    }
+
+    // Keep launchers and running windows in one shared paint/input layout.
+    fn buttons(&self, width: f32, end: f32) -> (f32, f32, Vec<(Region, f32)>) {
+        let start = self.style.start_width;
+        if !self.preview {
+            let buttons = task_slots(start, end, self.tasks.len())
+                .map(|(i, x)| (Region::Task(i), x))
+                .collect();
+            return (0.0, TASK_BTN_WIDTH_DIP, buttons);
+        }
+        let entries = self.preview_entries().into_iter().map(|(_, r)| r).collect();
+        let step = 46.0;
+        let capacity = ((end - start).max(0.0) / step) as usize;
+        let entries = task_page(entries, capacity, self.task_page);
+        let total = start + entries.len() as f32 * step;
+        let left = ((width - total) / 2.0).min(end - total).max(0.0);
+        let slots = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, left + start + TASK_BTN_GAP_DIP + i as f32 * step))
+            .collect();
+        (left, step - TASK_BTN_GAP_DIP, slots)
     }
 
     /// Which region a client-space point (physical px, scaled to DIPs here)
     /// falls into.
     fn region_at(&self, x_px: f32, _y_px: f32) -> Option<Region> {
         let scale = self.scale();
-        let (start_w, clock_w) = self.layout();
+        let (start_w, clock_w) = (self.style.start_width, CLOCK_WIDTH_DIP);
         let x = x_px / scale;
         let width_dip = self
             .panel
             .as_ref()
             .map(|p| p.size_px().0 as f32 / scale)
             .unwrap_or(0.0);
-        // Tasks first — their strip sits beside start, so an overlapping x is
-        // theirs before it can be the bare bar's.
-        if x > start_w && x < width_dip - clock_w {
-            for i in 0..self.tasks.len() {
-                let bx = self.task_x(i);
-                if x >= bx && x <= bx + TASK_BTN_WIDTH_DIP {
-                    return Some(Region::Task(i));
+        if x < width_dip - clock_w {
+            let (tray, cluster, task_end) = self.right_layout(width_dip);
+            let (left, button_w, buttons) = self.buttons(width_dip, task_end);
+            if (left..left + start_w).contains(&x) {
+                return Some(Region::Start);
+            }
+            for (region, bx) in buttons {
+                if (bx..bx + button_w).contains(&x) {
+                    return Some(region);
                 }
             }
-            // Tray icons then the status cluster — hidden icons wait for the
-            // overflow panel (M4).
-            let (tray, cluster, _) = self.right_layout(width_dip);
             for (idx, bx) in tray {
                 if x >= bx - 2.0 && x <= bx + TRAY_ICON_DIP + 2.0 {
                     return Some(Region::Tray(idx));
                 }
             }
             for (kind, bx) in cluster {
-                if x >= bx - 2.0 && x <= bx + STATUS_ICON_DIP + 2.0 {
+                let left = bx - STATUS_GAP_DIP / 2.0;
+                if (left..left + STATUS_ICON_DIP + STATUS_GAP_DIP).contains(&x) {
                     return Some(Region::Status(kind));
                 }
             }
         }
-        if x <= start_w {
-            Some(Region::Start)
-        } else if x >= width_dip - clock_w {
+        if x >= width_dip - clock_w {
             Some(Region::Clock)
         } else {
             Some(Region::Bar)
@@ -781,15 +1100,13 @@ impl Core {
         let dpi = self.dpi;
         // The start bitmap must upload inside the draw (it needs the session);
         // the decoded pixels ride the closure, the cache slot lives in self.
-        let img = self.start_img.clone();
-        let mut bmp_slot = self.start_bmp.take();
-        let tasks = self.tasks.clone();
-        let icons = self.icons.clone();
-        let mut icon_bmps = core::mem::take(&mut self.icon_bmps);
+        let preview = self.preview;
+        let img = &self.start_img;
+        let tasks = &self.tasks;
+        let icons = &self.icons;
         let foreground = self.foreground;
-        let tray = self.tray_icons.clone();
-        let tray_pix = self.tray_pix.clone();
-        let mut tray_bmps = core::mem::take(&mut self.tray_bmps);
+        let tray = &self.tray_icons;
+        let tray_pix = &self.tray_pix;
         let title_fmt = TextFormat::new("Segoe UI Variable Text", 12.0)
             .or_else(|_| TextFormat::new("Segoe UI", 12.0))
             .ok();
@@ -803,7 +1120,9 @@ impl Core {
             .as_ref()
             .map(|p| p.size_px().0 as f32 / self.scale())
             .unwrap_or(0.0);
-        let (tray_slots, cluster_slots, _) = self.right_layout(width_dip);
+        let (tray_slots, cluster_slots, task_end) = self.right_layout(width_dip);
+        let (left, button_w, buttons) = self.buttons(width_dip, task_end);
+        let pins = &self.pins;
         let (net_on, muted, _batt) = match self.status.as_ref() {
             Some(s) => (
                 s.network,
@@ -815,15 +1134,47 @@ impl Core {
         let Some(panel) = self.panel.as_ref() else {
             return;
         };
+        // Transparent space above the real taskbar belongs to the window below.
+        // Derive the input islands from the same slots used for drawing.
+        if preview && let Some(window) = &self.window {
+            let scale = self.scale();
+            let (width, height) = panel.size_px();
+            let last = buttons
+                .last()
+                .map_or(left + style.start_width, |(_, x)| x + button_w);
+            let regions = vec![
+                RECT {
+                    left: (left * scale).floor() as i32,
+                    top: 0,
+                    right: (last * scale).ceil() as i32,
+                    bottom: height,
+                },
+                RECT {
+                    left: (task_end * scale).floor() as i32,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                },
+            ];
+            if self.preview_regions != regions && window::set_hit_regions(window.hwnd(), &regions) {
+                self.preview_regions = regions;
+            }
+        }
+        let bmp_slot = &mut self.start_bmp;
+        let icon_bmps = &mut self.icon_bmps;
+        let tray_bmps = &mut self.tray_bmps;
         let ok = panel.draw(dpi, |s, w, h| {
             s.clear(ColorF::new(0.0, 0.0, 0.0, 0.0));
-            paint_bar(s, w, h, &style);
+            // PBZ leaves the strip clear. Only the interactive islands have a tint.
+            if !preview {
+                paint_bar(s, w, h, &style);
+            }
             // Start button: hover/press overlay, then the themed image or the
             // fallback logo, centred in its box.
             let (start_w, clock_w) = (style.start_width, CLOCK_WIDTH_DIP);
             paint_button_chrome(
                 s,
-                0.0,
+                left,
                 0.0,
                 start_w,
                 h,
@@ -834,43 +1185,73 @@ impl Core {
             );
             if let Some(img) = img.as_ref().filter(|i| !i.bgra.is_empty()) {
                 if bmp_slot.is_none() {
-                    bmp_slot = s.create_bitmap(&img.bgra, img.width, img.height).ok();
+                    *bmp_slot = s.create_bitmap(&img.bgra, img.width, img.height).ok();
                 }
                 if let Some(bmp) = bmp_slot.as_ref() {
-                    let box_dp = 24.0f32;
+                    let box_dp = if preview {
+                        (h - 4.0).min(start_w - 4.0)
+                    } else {
+                        24.0
+                    };
                     let ar = img.width as f32 / img.height.max(1) as f32;
                     let (iw, ih) = if ar >= 1.0 {
                         (box_dp, box_dp / ar)
                     } else {
                         (box_dp * ar, box_dp)
                     };
-                    let x = (start_w - iw) / 2.0;
+                    let x = left + (start_w - iw) / 2.0;
                     let y = (h - ih) / 2.0;
                     s.draw_bitmap(bmp, &Rect::from_xywh(x, y, iw, ih), 1.0);
                 }
             } else {
-                paint_fallback_logo(s, start_w, h, &style);
+                paint_fallback_logo(s, left, start_w, h, &style);
             }
             // Task buttons: chrome, active underline, icon, truncated title.
-            for (i, t) in tasks.iter().enumerate() {
-                let bx = style.start_width
-                    + TASK_BTN_GAP_DIP
-                    + i as f32 * (TASK_BTN_WIDTH_DIP + TASK_BTN_GAP_DIP);
-                if bx + TASK_BTN_WIDTH_DIP > w - clock_w {
-                    break;
+            for (region, bx) in buttons {
+                let (key, task) = match region {
+                    Region::Task(i) => (&tasks[i].exe_name, Some(&tasks[i])),
+                    Region::Pin(i) => (&pins[i].key, None),
+                    Region::NextPage(page, pages) => {
+                        paint_button_chrome(s, bx, 0., button_w, h, &style, hover, pressed, region);
+                        if let Ok(brush) = s.create_solid_brush(ColorF::new(0.55, 0.10, 0.12, 0.86))
+                        {
+                            s.fill_rounded_rect(
+                                &RoundedRect::uniform(
+                                    Rect::from_xywh(bx + 1., 6., button_w - 2., h - 12.),
+                                    style.radius,
+                                ),
+                                &brush,
+                            );
+                        }
+                        if let (Some(fmt), Ok(ink)) = (
+                            &title_fmt,
+                            s.create_solid_brush(ColorF::new(1., 1., 1., 1.)),
+                        ) {
+                            s.draw_text(
+                                &format!("{}/{} ›", page + 1, pages),
+                                fmt,
+                                &Rect::from_xywh(bx + 5., h / 2. - 8., button_w - 5., 20.),
+                                &ink,
+                            );
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let active = task.is_some_and(|t| t.hwnd == foreground && !t.minimized);
+                if preview {
+                    let [r, g, b] = if active { style.active } else { style.overlay };
+                    if let Ok(fill) = s.create_solid_brush(ColorF::new(
+                        r as f32 / 255.0,
+                        g as f32 / 255.0,
+                        b as f32 / 255.0,
+                        if active { 0.72 } else { 0.16 },
+                    )) {
+                        let rect = Rect::from_xywh(bx + 2.0, 2.0, button_w - 4.0, h - 4.0);
+                        s.fill_rounded_rect(&RoundedRect::uniform(rect, style.radius), &fill);
+                    }
                 }
-                paint_button_chrome(
-                    s,
-                    bx,
-                    0.0,
-                    TASK_BTN_WIDTH_DIP,
-                    h,
-                    &style,
-                    hover,
-                    pressed,
-                    Region::Task(i),
-                );
-                let active = t.hwnd == foreground && !t.minimized;
+                paint_button_chrome(s, bx, 0.0, button_w, h, &style, hover, pressed, region);
                 if active {
                     let aw = 24.0f32;
                     let ac = style.accent;
@@ -881,23 +1262,18 @@ impl Core {
                         1.0,
                     )) {
                         s.fill_rect(
-                            &Rect::from_xywh(
-                                bx + (TASK_BTN_WIDTH_DIP - aw) / 2.0,
-                                h - 3.0,
-                                aw,
-                                2.0,
-                            ),
+                            &Rect::from_xywh(bx + (button_w - aw) / 2.0, h - 3.0, aw, 2.0),
                             &ab,
                         );
                     }
                 }
-                if let Some(Some(icon)) = icons.get(&t.exe_name) {
-                    if !icon_bmps.contains_key(&t.exe_name) {
+                if let Some(Some(icon)) = icons.get(key) {
+                    if !icon_bmps.contains_key(key) {
                         if let Ok(bmp) = s.create_bitmap(&icon.bgra, icon.width, icon.height) {
-                            icon_bmps.insert(t.exe_name.clone(), bmp);
+                            icon_bmps.insert(key.clone(), bmp);
                         }
                     }
-                    if let Some(bmp) = icon_bmps.get(&t.exe_name) {
+                    if let Some(bmp) = icon_bmps.get(key) {
                         let box_dp = TASK_ICON_DIP;
                         let ar = icon.width as f32 / icon.height.max(1) as f32;
                         let (iw, ih) = if ar >= 1.0 {
@@ -905,21 +1281,29 @@ impl Core {
                         } else {
                             (box_dp * ar, box_dp)
                         };
-                        let ix = bx + 8.0;
+                        let ix = bx + if preview { (button_w - iw) / 2.0 } else { 8.0 };
                         let iy = (h - ih) / 2.0;
-                        let alpha = if t.minimized { 0.55 } else { 1.0 };
+                        let alpha = if !preview && task.is_some_and(|t| t.minimized) {
+                            0.55
+                        } else {
+                            1.0
+                        };
                         s.draw_bitmap(bmp, &Rect::from_xywh(ix, iy, iw, ih), alpha);
                     }
                 }
-                if let Some(fmt) = title_fmt.as_ref() {
+                if !preview && let (Some(t), Some(fmt)) = (task, title_fmt.as_ref()) {
                     let tx = bx + 8.0 + TASK_ICON_DIP + 6.0;
                     // Vertically centred single line — the layout box hugs the text height.
-                    let tl = TextLayout::new(&t.title, fmt, TASK_BTN_WIDTH_DIP, h)
+                    let tl = TextLayout::new(&t.title, fmt, button_w, h)
                         .map(|l| l.metrics().height)
                         .unwrap_or(14.0);
                     let ty = ((h - tl) / 2.0).max(0.0);
-                    let tr = Rect::new(tx, ty, bx + TASK_BTN_WIDTH_DIP - 6.0, ty + tl);
-                    let alpha = if t.minimized { 0.55 } else { 1.0 };
+                    let tr = Rect::new(tx, ty, bx + button_w - 6.0, ty + tl);
+                    let alpha = if !preview && task.is_some_and(|t| t.minimized) {
+                        0.55
+                    } else {
+                        1.0
+                    };
                     let ink = if style.ink_light {
                         ColorF::new(0.96, 0.97, 0.98, alpha)
                     } else {
@@ -1011,15 +1395,12 @@ impl Core {
             paint_clock(s, w, h, clock_w, &style, &tfmt, &dfmt);
             Ok(())
         });
-        self.start_bmp = bmp_slot;
-        self.icon_bmps = icon_bmps;
-        self.tray_bmps = tray_bmps;
         match ok {
             Ok(true) => {}
             Ok(false) => {
                 if !self.device_lost {
                     self.device_lost = true;
-                    self.queue.push(Command::DeviceLost);
+                    self.events.device_lost();
                 }
             }
             Err(e) => tracing::warn!(error = %e, "band: draw failed"),
@@ -1053,7 +1434,7 @@ impl Core {
         {
             self.tasks = ordered;
         }
-        for t in self.tasks.clone().iter() {
+        for t in self.tasks.iter() {
             let key = t.exe_name.clone();
             if key.is_empty() || self.icons.contains_key(&key) {
                 continue;
@@ -1095,7 +1476,7 @@ impl Core {
             );
             self.tray_icons = snap;
         }
-        for icon in self.tray_icons.clone().iter() {
+        for icon in self.tray_icons.iter() {
             let stale = match self.tray_pix.get(&icon.key) {
                 Some((h, _)) => *h != icon.hicon,
                 None => true,
@@ -1115,6 +1496,7 @@ impl Core {
             } else {
                 tracing::info!(tip = %icon.tip, hicon = icon.hicon, "band: tray icon decoded");
             }
+            self.tray_bmps.remove(&icon.key);
             self.tray_pix
                 .insert(icon.key.clone(), (icon.hicon, decoded));
         }
@@ -1147,8 +1529,36 @@ impl Core {
     /// fullscreen window owns the screen. Also the hide keeper — a respawned
     /// Explorer's fresh taskbar is re-hidden here within half a second.
     fn track(&mut self) {
+        if self
+            .guard
+            .as_deref()
+            .is_some_and(|name| !window::SingleInstance::ready_signal(name))
+        {
+            self.guard = None;
+            self.tray_host = None;
+            if let Some(h) = self.hidden.take() {
+                h.restore();
+            }
+            if let Some(w) = self.window.as_ref() {
+                w.kill_timer(TIMER_TICK);
+                w.kill_timer(TIMER_TRACK);
+                w.hide();
+            }
+            tracing::error!("watchdog exited: restored Explorer taskbar");
+            return;
+        }
         if let Some(h) = self.hidden.as_mut() {
             h.keeper_tick();
+        }
+        // Never rebind a pressed slot to a different window during a drag.
+        if self.preview
+            && matches!(self.pressed, Some(Region::Pin(_) | Region::Task(_)))
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|w| window::get_capture() == w.hwnd())
+        {
+            return;
         }
         self.refresh_tasks();
         self.refresh_tray();
@@ -1156,7 +1566,7 @@ impl Core {
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
-        let Some(rect) = band_rect(self.dpi) else {
+        let Some(rect) = self.surface_rect() else {
             self.set_occluded(true);
             return;
         };
@@ -1166,7 +1576,7 @@ impl Core {
             right: rect.0 + rect.2,
             bottom: rect.1 + rect.3,
         };
-        if taskbar_area::covered(bar, hwnd) {
+        if !self.preview && taskbar_area::covered(bar, hwnd) {
             self.set_occluded(true);
             return;
         }
@@ -1208,7 +1618,7 @@ impl Core {
         let Some(hwnd) = self.window.as_ref().map(|w| w.hwnd()) else {
             return;
         };
-        let Some(rect) = band_rect(self.dpi) else {
+        let Some(rect) = self.surface_rect() else {
             return;
         };
         let _ = window::set_window_bounds(hwnd, rect.0, rect.1, rect.2, rect.3);
@@ -1324,6 +1734,7 @@ fn paint_button_chrome(
 /// when the theme ships no image — simple geometry, scales cleanly.
 fn paint_fallback_logo(
     s: &coredesk_render::DrawingSession<'_>,
+    left: f32,
     start_w: f32,
     h: f32,
     style: &BandStyle,
@@ -1331,7 +1742,7 @@ fn paint_fallback_logo(
     let size = 18.0f32;
     let gap = 2.0f32;
     let cell = (size - gap) / 2.0;
-    let x0 = (start_w - size) / 2.0;
+    let x0 = left + (start_w - size) / 2.0;
     let y0 = (h - size) / 2.0;
     if let Ok(b) = s.create_solid_brush(ColorF::new(
         style.accent[0] as f32 / 255.0,

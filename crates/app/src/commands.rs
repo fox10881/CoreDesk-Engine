@@ -369,3 +369,13 @@ impl CommandQueue {
         self.queue.borrow_mut().drain(..).collect()
     }
 }
+
+impl crate::band::BandEvents for CommandQueue {
+    fn window_gone(&self, hwnd: HWND) {
+        self.push(Command::WindowGone(hwnd));
+    }
+
+    fn device_lost(&self) {
+        self.push(Command::DeviceLost);
+    }
+}
