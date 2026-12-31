@@ -53,6 +53,13 @@ jobs:
         env:
           PACKAGE_REPOSITORY: ${{ github.repository }}
         run: python scripts/test-windows-packaging.py --repository "$env:PACKAGE_REPOSITORY"
+      - name: Package shell2 edition
+        shell: pwsh
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        # The independent shell-replacement product — own installer identity,
+        # built with the shell2 cargo features into an isolated target dir.
+        run: ./scripts/make-windows.ps1 -Flavor shell2 -Repository $env:PACKAGE_REPOSITORY
       - name: Generate release notes
         shell: pwsh
         run: python scripts/release_notes.py --to "$env:GITHUB_REF_NAME" --repo "${{ github.repository }}" --out dist/release-notes.md
@@ -63,7 +70,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $base = "dist/coredesk-$env:GITHUB_REF_NAME-x64"
-          $assets = @("$base-portable.zip", "$base-portable.zip.sha256", "$base-setup.exe", "$base-setup.exe.sha256")
+          $shell2 = "dist/coredesk2-$env:GITHUB_REF_NAME-x64"
+          $assets = @("$base-portable.zip", "$base-portable.zip.sha256", "$base-setup.exe", "$base-setup.exe.sha256", "$shell2-portable.zip", "$shell2-portable.zip.sha256", "$shell2-setup.exe", "$shell2-setup.exe.sha256")
           foreach ($asset in $assets) {
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
           }
