@@ -1683,7 +1683,7 @@ fn open_link(path: &Path, resolve: bool) -> Option<IShellLinkW> {
 }
 
 /// Reads one IShellLinkW string member (`GetPath`-style getter) into a `String`.
-unsafe fn link_string(get: impl Fn(PWSTR, i32) -> HRESULT) -> Option<String> {
+unsafe fn link_string(mut get: impl FnMut(PWSTR, i32) -> HRESULT) -> Option<String> {
     let mut buf = [0u16; 1024];
     get(PWSTR(buf.as_mut_ptr()), buf.len() as i32).ok().ok()?;
     let s = crate::wide::from_wide(&buf).trim().to_string();
@@ -1698,6 +1698,43 @@ pub fn resolved_shortcut_target(path: &Path) -> Option<PathBuf> {
     let target = unsafe { link_string(|p, cch| link.GetPath(p, cch, core::ptr::null_mut(), 0)) }?;
     let path = PathBuf::from(target);
     path.is_absolute().then_some(path)
+}
+
+/// The icon a `.lnk` displays, resolved the way Explorer resolves it: the shortcut's own
+/// `IconLocation` first — system links name their icon explicitly and namespace links
+/// (Control Panel & co.) are imageable no other way — then the environment-expanded
+/// target's shell image, then the link file itself as a last resort. Raw `GetPath`
+/// paths keep their `%windir%` form, which is why expansion cannot be skipped.
+pub fn shortcut_icon_image(path: &Path, size_px: u32) -> Option<ShellImage> {
+    let expand = |s: &str| {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        expand_environment(&wide).unwrap_or_else(|| s.to_string())
+    };
+    if let Some(link) = open_link(path, false) {
+        // SAFETY: the getter writes a sized, NUL-terminated buffer; `index` is a plain out-param.
+        unsafe {
+            let mut index = 0i32;
+            if let Some(loc) = link_string(|p, cch| link.GetIconLocation(p, cch, &mut index)) {
+                let file = PathBuf::from(expand(&loc));
+                if file.is_absolute()
+                    && file.exists()
+                    && let Some(img) = icon_file_image(&file, index, size_px)
+                {
+                    return Some(img);
+                }
+            }
+        }
+    }
+    if let Some(target) = shortcut_target(path) {
+        let file = PathBuf::from(expand(&target));
+        if file.is_absolute()
+            && file.exists()
+            && let Ok(img) = shell_image(&file, size_px, true)
+        {
+            return Some(img);
+        }
+    }
+    shell_image(path, size_px, true).ok()
 }
 
 /// A `.lnk`'s target path and its command-line arguments (`None` when it has none).

@@ -119,6 +119,29 @@ fn main() -> windows_core::Result<()> {
     Ok(())
 }
 
+/// Trims `text` with an ellipsis until it lays out inside `max_height` at `width`
+/// — the shell's own notification/caption rule, so no glyph is ever clipped
+/// mid-stroke by the card edge.
+pub(crate) fn ellipsize(
+    text: &str,
+    format: &coredesk_render::TextFormat,
+    width: f32,
+    max_height: f32,
+) -> String {
+    let mut out = text.to_string();
+    while out.len() > 3
+        && coredesk_render::TextLayout::new(&out, format, width, 1000.)
+            .is_ok_and(|l| l.metrics().height > max_height)
+    {
+        if out.ends_with('…') {
+            out.pop();
+        }
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
 fn outline(
     s: &coredesk_render::DrawingSession<'_>,
     r: coredesk_render::Rect,

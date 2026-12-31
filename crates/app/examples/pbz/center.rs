@@ -193,12 +193,8 @@ impl Center {
                     s.draw_text(&item.title, &title, &headline, &ink);
                     Ok(())
                 })?;
-                s.draw_text(
-                    &item.detail,
-                    &normal,
-                    &rect(21., y + 48., w - 42., 38.),
-                    &dim,
-                );
+                let detail = crate::ellipsize(&item.detail, &normal, w - 42., 38.);
+                s.draw_text(&detail, &normal, &rect(21., y + 48., w - 42., 38.), &dim);
                 Ok(())
             })?;
         }

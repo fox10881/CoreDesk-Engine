@@ -171,10 +171,7 @@ impl Icons {
                 loop {
                     let next = work.lock().unwrap().recv();
                     let Ok(path) = next else { break };
-                    let image = shell::shortcut_target(&path)
-                        .filter(|t| Path::new(t).is_absolute())
-                        .and_then(|t| shell::shell_image(Path::new(&t), px, true).ok())
-                        .or_else(|| shell::shell_image(&path, px, true).ok());
+                    let image = shell::shortcut_icon_image(&path, px);
                     if done.send((path, image)).is_err() {
                         break;
                     }
