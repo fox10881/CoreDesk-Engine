@@ -13,6 +13,7 @@ pub mod hotkey;
 pub mod i18n;
 pub mod model;
 pub mod notification_center_themes;
+pub mod png_anim;
 pub mod rules;
 pub mod rustyfiles;
 pub mod rustyfiles_theme;
