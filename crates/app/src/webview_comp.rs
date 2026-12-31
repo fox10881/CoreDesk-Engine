@@ -2124,6 +2124,16 @@ impl CompWebview {
         Ok(())
     }
 
+    /// Registers a document-created script (runs ahead of every future
+    /// navigation's own page scripts). Used by the preview capture host for
+    /// its frozen-clock bake shim; the interactive hosts never need it.
+    pub fn add_script_on_document_created(&self, script: &str) -> Result<()> {
+        unsafe {
+            self.webview
+                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script))
+        }
+    }
+
     pub fn navigate_to_string(&self, html: &str) -> Result<()> {
         // Mint the navigation token the gate consumes for this load;
         // bounded so leftovers can't accumulate into a bypass.

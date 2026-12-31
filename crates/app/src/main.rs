@@ -46,6 +46,7 @@ mod taskbar_widget;
 mod visualizer_engine;
 mod visualizer_host;
 mod webview_comp;
+mod widget_capture;
 mod widget_doc;
 
 use coredesk_platform::com::OleGuard;

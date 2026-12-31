@@ -124,6 +124,9 @@ const TIMER_AUTO_FOLD: usize = 71;
 /// `WM_APP_COMPAT` arrived while the App was borrowed: re-post it shortly. The observation
 /// itself stays in the worker's slot until consumed, so no state can be lost or reordered.
 const TIMER_COMPAT_RETRY: usize = 72;
+/// Drives the offscreen widget-preview capture sweep (`WidgetCaptureSweep`) —
+/// armed only while designs lacking a baked photo wait in the queue.
+const TIMER_WIDGET_CAPTURE: usize = 73;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
@@ -359,6 +362,7 @@ pub struct App {
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
     settings_ring: Option<FenceId>,
     web_env: Option<WebEnvironment>,
+    widget_captures: crate::widget_capture::WidgetCaptureSweep,
     settings_class: WindowClass,
     fe_glass_class: WindowClass,
     clock_class: WindowClass,
@@ -887,6 +891,15 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.housekeeping();
+                                    }
+                                }
+                                TIMER_WIDGET_CAPTURE => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        if !app.tick_widget_captures() {
+                                            window::kill_timer(hwnd, TIMER_WIDGET_CAPTURE);
+                                        }
                                     }
                                 }
                                 TIMER_IPC_EVENTS => {
@@ -1496,6 +1509,7 @@ impl App {
             welcome: None,
             settings_ring: None,
             web_env: None,
+            widget_captures: crate::widget_capture::WidgetCaptureSweep::new(),
             settings_class,
             fe_glass_class,
             clock_class,
@@ -1938,7 +1952,31 @@ impl App {
         );
     }
 
+    /// Scans the user styles layer for clock designs missing a baked preview
+    /// and arms the capture sweep when any appear — the single entry every
+    /// trigger (housekeeping, theme import) shares.
+    pub(super) fn queue_widget_preview_scan(&mut self) {
+        self.widget_captures.scan_missing();
+        if !self.widget_captures.is_idle() {
+            window::set_timer(self.control.hwnd(), TIMER_WIDGET_CAPTURE, 100);
+        }
+    }
+
+    /// One sweep step. `false` when the queue is drained or the WebView2
+    /// runtime is missing — the caller then kills the timer. The environment
+    /// is created only with real capture work waiting, never speculatively.
+    fn tick_widget_captures(&mut self) -> bool {
+        if self.widget_captures.is_idle() {
+            return false;
+        }
+        if !self.ensure_web_env() {
+            return false;
+        }
+        self.widget_captures.tick(self.web_env.as_ref())
+    }
+
     fn housekeeping(&mut self) {
+        self.queue_widget_preview_scan();
         self.check_cut_clipboard();
         if self.state.is_dirty() {
             self.state.save_if_dirty();

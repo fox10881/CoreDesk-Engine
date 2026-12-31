@@ -645,7 +645,7 @@ impl App {
 
     /// Lazily creates the shared WebView2 environment both hosts use;
     /// `false` means the caller should abandon the open (error reported).
-    fn ensure_web_env(&mut self) -> bool {
+    pub(super) fn ensure_web_env(&mut self) -> bool {
         if self.web_env.is_some() {
             return true;
         }
@@ -5348,6 +5348,10 @@ impl App {
         // The apply's own writes do not count as user edits: whatever the incoming theme
         // normalized is the new baseline the dirty flag measures against.
         self.theme_dirty.set(false);
+        // Bundled widget designs just landed in the user styles layer: any of
+        // them lacking a baked photo joins the offscreen capture sweep now, so
+        // the gallery can show a real image within seconds of the import.
+        self.queue_widget_preview_scan();
         // Auto-refresh: the new theme lands on a fresh shell so armed surface
         // styles and the Task View wedge never carry over. The coalescer skips
         // this when the cold-boot restart already fired this run.

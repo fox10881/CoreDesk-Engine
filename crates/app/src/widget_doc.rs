@@ -111,6 +111,25 @@ pub(crate) fn widget_message_allowed(json: &str, allowed: &[&str]) -> bool {
     ok
 }
 
+/// The document the offscreen preview capture navigates to. Unlike the live
+/// widget document, the runtime locale payload is NOT baked in: the capture
+/// shim (registered as a document-created script) supplies the neutral
+/// English payload ahead of every page script, so baked photos stay
+/// locale-independent like the factory set. The `i18n.js` helper is still
+/// inlined — designs legitimately call into it; with empty translations it
+/// falls through to the English source strings.
+pub(crate) fn build_capture_document(category: &str, id: &str) -> Option<String> {
+    let is_viz = category == coredesk_core::styles_fs::VISUALIZER_WIDGET_DIR;
+    let file = coredesk_core::styles_fs::load_widget_document(category, id)?;
+    let stripped = file
+        .replace("<!-- COREDESK_LOCALE -->", "")
+        .replace(
+            "<script src=\"i18n.js\"></script>",
+            &format!("<script>{I18N_JS}</script>"),
+        );
+    Some(inject_csp(stripped, is_viz))
+}
+
 /// Static English photo beside the resolved widget document. A custom override
 /// must carry its own photo: never show a different factory design as its preview.
 /// No widget document or script is executed when browsing the settings gallery.
