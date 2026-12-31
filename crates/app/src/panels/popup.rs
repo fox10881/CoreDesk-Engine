@@ -36,6 +36,7 @@ struct View {
     power_confirm: Option<bool>,
     search_focused: bool,
     pins: Rc<RefCell<Vec<PathBuf>>>,
+    pins_dir: Option<PathBuf>,
     page: usize,
     hover: Option<usize>,
     cursor: Option<usize>,
@@ -117,6 +118,7 @@ impl Popup {
         kind: PreviewPanel,
         pins: Rc<RefCell<Vec<PathBuf>>>,
         style: &str,
+        pins_dir: Option<PathBuf>,
     ) -> Result<Self> {
         let start = kind == PreviewPanel::Start;
         let controls = kind == PreviewPanel::Controls;
@@ -210,6 +212,7 @@ impl Popup {
             power_confirm: None,
             search_focused: false,
             pins,
+            pins_dir,
             page: 0,
             hover: None,
             cursor: None,
@@ -398,6 +401,9 @@ impl Popup {
                                         pins.remove(pos);
                                     } else {
                                         pins.push(path)
+                                    }
+                                    if let Some(dir) = v.pins_dir.as_ref() {
+                                        super::save_start_pins(dir, &pins);
                                     }
                                     drop(pins);
                                     v.cursor = None;

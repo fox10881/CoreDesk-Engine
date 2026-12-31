@@ -41,6 +41,7 @@ impl band::BandEvents for Preview {
                 kind,
                 self.pins.clone(),
                 STYLE_ID,
+                None,
             )
             .ok();
         }

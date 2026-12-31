@@ -23,6 +23,31 @@ pub fn style_path(category: &str, id: &str) -> std::path::PathBuf {
     })
 }
 
+/// Start-menu pin persistence: a plain JSON array of shortcut/exe paths
+/// beside the product configuration — the same atomicity standards as the
+/// config itself are overkill for a list that a right-click can rebuild.
+pub fn load_start_pins(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read(dir.join("shell-start-pins.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+/// Writes the pin list — best effort: a right-click never reports errors,
+/// and a failed write simply means the pins revert next session.
+pub fn save_start_pins(dir: &std::path::Path, pins: &[std::path::PathBuf]) {
+    let strings: Vec<String> = pins
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if let Ok(json) = serde_json::to_vec_pretty(&strings) {
+        let _ = std::fs::write(dir.join("shell-start-pins.json"), json);
+    }
+}
+
 pub fn theme_json(path: &std::path::Path) -> serde_json::Value {
     std::fs::read(path)
         .ok()

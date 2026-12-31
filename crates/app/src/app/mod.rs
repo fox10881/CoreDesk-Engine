@@ -338,8 +338,11 @@ pub struct App {
     /// one exists; a second band click either toggles it closed or swaps it.
     shell_panel: Option<crate::panels::popup::Popup>,
     shell_panel_class: WindowClass,
-    /// Start-menu pins for the shell panel (session-only for now — the
-    /// platform's own pin store format is undocumented).
+    /// Start-menu pins load lazily on the first panel open.
+    shell_pins_loaded: bool,
+    /// Start-menu pins for the shell panel — persisted beside the config as
+    /// a plain path list (the platform's own pin store format is undocumented,
+    /// so the product keeps its own).
     shell_start_pins: Rc<RefCell<Vec<PathBuf>>>,
     render_stack: Rc<RenderStack>,
     /// Probe ticks where a widget's WebView companion window was lost while
@@ -1508,6 +1511,7 @@ impl App {
             )),
             shell_panel: None,
             shell_panel_class,
+            shell_pins_loaded: false,
             shell_start_pins: Rc::new(RefCell::new(Vec::new())),
             render_stack: stack.clone(),
             perf: None,
@@ -2156,6 +2160,20 @@ impl App {
             return;
         }
         let style = self.state.config.settings.taskbar_style.clone();
+        let pins_dir = self
+            .state
+            .config_path()
+            .parent()
+            .map(std::path::Path::to_path_buf);
+        if !self.shell_pins_loaded {
+            if let Some(dir) = pins_dir.as_ref() {
+                let loaded = crate::panels::load_start_pins(dir);
+                if !loaded.is_empty() {
+                    *self.shell_start_pins.borrow_mut() = loaded;
+                }
+            }
+            self.shell_pins_loaded = true;
+        }
         self.shell_panel = crate::panels::popup::Popup::open(
             &self.shell_panel_class,
             &self.render_stack,
@@ -2163,6 +2181,7 @@ impl App {
             kind,
             self.shell_start_pins.clone(),
             &style,
+            pins_dir,
         )
         .ok();
     }
