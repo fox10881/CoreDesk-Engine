@@ -1900,16 +1900,16 @@ impl App {
             // Gallery photo lookup — one handler per widget family, same
             // wire shape; the response echoes the request's type so the
             // page's pickers never cross wires.
-            Some(kind @ ("clockPreview" | "vizPreview")) => {
+            Some(kind @ ("clockPreview" | "vizPreview" | "effectPreview")) => {
                 if let (Some(id), Some(request), Some(host)) =
                     (v["id"].as_str(), v["request"].as_u64(), self.settings.as_ref())
                 {
-                    let dir = if kind == "vizPreview" {
-                        coredesk_core::styles_fs::VISUALIZER_WIDGET_DIR
-                    } else {
-                        coredesk_core::styles_fs::CLOCK_WIDGET_DIR
+                    let (dir, ext) = match kind {
+                        "vizPreview" => (coredesk_core::styles_fs::VISUALIZER_WIDGET_DIR, "html"),
+                        "effectPreview" => (coredesk_core::styles_fs::LIVE_EFFECTS_DIR, "json"),
+                        _ => (coredesk_core::styles_fs::CLOCK_WIDGET_DIR, "html"),
                     };
-                    let image = crate::widget_doc::widget_thumbnail(dir, id);
+                    let image = crate::widget_doc::style_thumbnail(dir, id, ext);
                     host.post_json(&serde_json::json!({
                         "type": kind, "id": id,
                         "request": request, "image": image,

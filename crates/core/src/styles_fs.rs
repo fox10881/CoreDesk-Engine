@@ -966,7 +966,7 @@ fn collect_relative_attr_uris(text: &str) -> Vec<String> {
 
 /// [`resolve_path`] parameterized by file extension — `.json` style files
 /// and `.html` widget documents share the resolution/shadowing rules.
-fn resolve_path_ext(
+pub fn resolve_path_ext(
     factory: &Path,
     user: Option<&Path>,
     category: &str,

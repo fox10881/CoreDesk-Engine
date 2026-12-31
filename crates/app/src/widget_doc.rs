@@ -141,8 +141,18 @@ pub(crate) fn clock_thumbnail(id: &str) -> Option<String> {
 /// resolved design file, size-capped and signature-checked exactly like the
 /// clock path. An animated APNG passes the same checks — it is a PNG.
 pub(crate) fn widget_thumbnail(dir: &str, id: &str) -> Option<String> {
-    let path = coredesk_core::styles_fs::resolve_widget_file(dir, id)?
-        .with_extension("preview.png");
+    style_thumbnail(dir, id, "html")
+}
+
+/// Gallery photo of any file-backed style family: `<id>.preview.png` beside
+/// the resolved `<id>.<ext>` (widget html, effect json, styler json), capped
+/// and signature-checked like the clock path. APNG passes the same checks.
+pub(crate) fn style_thumbnail(dir: &str, id: &str, ext: &str) -> Option<String> {
+    let path = coredesk_core::styles_fs::resolve_path_ext(
+        &coredesk_core::styles_fs::factory_styles_root(),
+        coredesk_core::styles_fs::user_styles_root().as_deref(),
+        dir, id, ext,
+    )?.with_extension("preview.png");
     if std::fs::metadata(&path).ok()?.len() > 2 * 1024 * 1024 { return None; }
     let bytes = std::fs::read(path).ok()?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }
