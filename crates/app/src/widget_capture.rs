@@ -45,8 +45,8 @@ const CLOCK_W: i32 = 640;
 const CLOCK_H: i32 = 360;
 /// Visualizers live wide and short (the live host opens at 560x200 dip), so
 /// the bake viewport keeps that letterbox or the bars look wrong.
-const VIZ_W: i32 = 640;
-const VIZ_H: i32 = 240;
+const VIZ_W: i32 = 480;
+const VIZ_H: i32 = 180;
 /// Far outside any real monitor layout — even a left-of-primary stack of
 /// ultrawides does not reach x = -32000, so the visible host window never
 /// shows a pixel to the user.
@@ -64,11 +64,12 @@ const READY_MIN_AGE: Duration = Duration::from_millis(400);
 const ENCODE_WAIT: Duration = Duration::from_millis(4000);
 /// Hard ceiling per widget, navigation to teardown.
 const JOB_CAP: Duration = Duration::from_secs(12);
-/// Animated bake: frames per loop and the spacing between captures. Eight
-/// frames at 110 ms covers the better part of a 120 BPM beat cycle while the
-/// APNG stays comfortably under the gallery's 2 MB validation ceiling.
-const ANIM_FRAMES: usize = 8;
-const ANIM_INTERVAL: Duration = Duration::from_millis(110);
+/// Animated bake: frames per loop and the spacing between captures. Six
+/// frames at 130 ms covers most of a 120 BPM beat cycle; with the small
+/// visualizer viewport the APNG stays a fraction of the gallery's 2 MB
+/// validation ceiling even for noise-heavy particle designs.
+const ANIM_FRAMES: usize = 6;
+const ANIM_INTERVAL: Duration = Duration::from_millis(130);
 /// The APNG frame delay written into the loop (1/10 s ≈ the capture cadence).
 const ANIM_DELAY_NUM: u16 = 1;
 const ANIM_DELAY_DEN: u16 = 10;
