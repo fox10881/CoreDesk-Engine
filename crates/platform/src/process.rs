@@ -8,12 +8,18 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 
 /// Blocks until the process with `pid` exits. Returns immediately if it cannot be opened.
 pub fn wait_for_process_exit(pid: u32) {
+    wait_with_ready_signal(pid, None);
+}
+
+/// The signal exists only while the watcher holds the parent's process handle.
+pub fn wait_with_ready_signal(pid: u32, ready: Option<&str>) {
     // SAFETY: plain FFI calls; the handle is closed afterwards.
     unsafe {
         let h = OpenProcess(SYNCHRONIZE, false, pid);
         if h.0.is_null() {
             return;
         }
+        let _ready = ready.and_then(crate::window::SingleInstance::acquire);
         let _ = WaitForSingleObject(h, INFINITE);
         let _ = CloseHandle(h);
     }
@@ -196,4 +202,31 @@ pub fn spawn_detached(exe: &str, args: &[&str]) -> Result<u32> {
         let _ = CloseHandle(pi.hProcess);
         Ok(pi.dwProcessId)
     }
+}
+
+#[test]
+fn readiness_lasts_only_while_watching_an_open_parent() {
+    use crate::window::SingleInstance;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new("more.com")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let signal = format!("CoreDeskEngine.TestGuard.{}.{}", current_pid(), pid);
+    assert!(!SingleInstance::ready_signal(&signal));
+    let name = signal.clone();
+    let watcher = std::thread::spawn(move || wait_with_ready_signal(pid, Some(&name)));
+    let until = Instant::now() + Duration::from_secs(2);
+    while !SingleInstance::ready_signal(&signal) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let armed = SingleInstance::ready_signal(&signal);
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    watcher.join().unwrap();
+    assert!(armed);
+    assert!(!SingleInstance::ready_signal(&signal));
 }

@@ -723,6 +723,15 @@ impl SingleInstance {
     /// Whether a running instance holds `name`. Never creates it: a mutex held even for a
     /// moment would turn away an instance starting then.
     pub fn is_held(name: &str) -> bool {
+        Self::has_mutex(name, true)
+    }
+
+    /// A guard must prove readiness. Inaccessible mutexes cannot do that.
+    pub fn ready_signal(name: &str) -> bool {
+        Self::has_mutex(name, false)
+    }
+
+    fn has_mutex(name: &str, accept_denied: bool) -> bool {
         windows_core::link!("kernel32.dll" "system" fn OpenMutexW(access: u32, inherit: windows_core::BOOL, name: PCWSTR) -> HANDLE);
         const SYNCHRONIZE: u32 = 0x0010_0000;
         const ERROR_ACCESS_DENIED: u32 = 5;
@@ -732,7 +741,7 @@ impl SingleInstance {
             let h = OpenMutexW(SYNCHRONIZE, false.into(), PCWSTR(w.as_ptr()));
             if h.0.is_null() {
                 // An elevated instance's mutex can exist without granting this process access.
-                return GetLastError() == ERROR_ACCESS_DENIED;
+                return accept_denied && GetLastError() == ERROR_ACCESS_DENIED;
             }
             let _ = CloseHandle(h);
             true
