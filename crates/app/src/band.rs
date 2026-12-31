@@ -1621,8 +1621,13 @@ impl Core {
                     Region::Pin(i) => (&pins[i].key, None),
                     Region::NextPage(page, pages) => {
                         paint_button_chrome(s, bx, 0., button_w, h, &style, hover, pressed, region);
-                        if let Ok(brush) = s.create_solid_brush(ColorF::new(0.55, 0.10, 0.12, 0.86))
-                        {
+                        let ac = style.accent;
+                        if let Ok(brush) = s.create_solid_brush(ColorF::new(
+                            ac[0] as f32 / 255.,
+                            ac[1] as f32 / 255.,
+                            ac[2] as f32 / 255.,
+                            0.86,
+                        )) {
                             s.fill_rounded_rect(
                                 &RoundedRect::uniform(
                                     Rect::from_xywh(bx + 1., 6., button_w - 2., h - 12.),

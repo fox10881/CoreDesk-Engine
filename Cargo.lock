@@ -209,6 +209,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "uuid",
+ "windows",
  "windows-core 0.100.0",
  "windows-future 0.100.0",
  "windows-numerics 0.100.0",

@@ -358,7 +358,7 @@ impl Controls {
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let black = s.create_solid_brush(ColorF::new(0., 0., 0., 1.))?;
         let dark = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
-        let red = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
+        let red = s.create_solid_brush(crate::accent::system_accent_alpha(0.98))?;
         let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
         let rect = Rect::from_xywh;
         super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
@@ -484,7 +484,7 @@ impl Controls {
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let dim = s.create_solid_brush(ColorF::new(0.72, 0.72, 0.74, 1.))?;
         let row_fill = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
-        let live = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
+        let live = s.create_solid_brush(crate::accent::system_accent_alpha(0.98))?;
         let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
         let rect = Rect::from_xywh;
         super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
@@ -575,7 +575,7 @@ impl Controls {
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let dim = s.create_solid_brush(ColorF::new(0.72, 0.72, 0.74, 1.))?;
         let row_fill = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
-        let live = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
+        let live = s.create_solid_brush(crate::accent::system_accent_alpha(0.98))?;
         let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
         let rect = Rect::from_xywh;
         super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;

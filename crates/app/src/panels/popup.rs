@@ -737,7 +737,7 @@ impl View {
             }
             let ink = s.create_solid_brush(ColorF::new(0.96, 0.95, 0.92, 1.))?;
             let tint = s.create_solid_brush(ColorF::new(0.04, 0.05, 0.065, 0.40))?;
-            let accent = s.create_solid_brush(ColorF::new(0.76, 0.15, 0.18, 0.86))?;
+            let accent = s.create_solid_brush(crate::accent::system_accent_alpha(0.86))?;
             let rect = Rect::from_xywh;
             let mid = w / 2.;
             let glass_box = |r: Rect, radius: f32| -> Result<()> {

@@ -79,11 +79,14 @@ pub(crate) fn ellipsize(
 }
 
 pub(crate) fn outline(s: &DrawingSession<'_>, r: Rect, radius: f32) -> windows_core::Result<()> {
+    // The panel edge: the system accent bleeding in from the top, fading to a
+    // neutral grey at the bottom — the themed shell's signature border.
+    let accent = crate::accent::system_accent_alpha(0.9);
     let brush = s.create_linear_gradient(
         Vector2::new(0., r.top),
         Vector2::new(0., r.bottom),
         &[
-            GradientStop::new(0., ColorF::new(0.757, 0.153, 0.176, 0.9)),
+            GradientStop::new(0., accent),
             GradientStop::new(1., ColorF::new(0.31, 0.31, 0.33, 0.55)),
         ],
     )?;

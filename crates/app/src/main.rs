@@ -3,6 +3,7 @@
 // `init_logging`); stderr is still used when a console is attached (e.g. `cargo run`).
 #![windows_subsystem = "windows"]
 
+mod accent;
 mod anchor;
 mod app;
 mod band;

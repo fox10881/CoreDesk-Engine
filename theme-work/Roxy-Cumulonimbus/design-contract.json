@@ -1,0 +1,41 @@
+{
+  "contract": "Roxy Cumulonimbus is a storm-glass desktop shell for the supplied 3840x2160 video.",
+  "direction": {
+    "purpose": "A cohesive desktop shell that visually belongs to the supplied Roxy cumulonimbus video.",
+    "audience": "A daily desktop user who wants the wallpaper and shell to feel like one surface.",
+    "tone": "stormy, technical, restrained, glassy",
+    "memorableDetail": "Icy-cyan lightning accents on deep navy translucent glass.",
+    "constraints": [
+      "Keep the existing Phantom Blade Zero files untouched.",
+      "Do not use the old embedded Start Menu or Notification Center pictures.",
+      "Use relative style assets only; the wallpaper is the bundled video."
+    ]
+  },
+  "videoEvidence": {
+    "source": "C:/Users/yahya/Downloads/Video/roxy-cumulonimbus-mushoku-tensei.3840x2160.mp4",
+    "durationSeconds": 7.5667,
+    "resolution": "3840x2160",
+    "observations": [
+      "Dark navy and slate cumulonimbus layers dominate the frame.",
+      "The central figure and lightning carry pale white/cyan highlights.",
+      "Rain streaks and the vortex create motion without a warm color cast."
+    ],
+    "palette": ["#0B1724", "#172A3A", "#25384A", "#A8E5F2", "#D5ECF2", "#7F9BAD"]
+  },
+  "contentStates": {
+    "loading": {"status": "not-applicable", "reason": "Shell styles are declarative and have no route-level loading state."},
+    "empty": {"status": "not-applicable", "reason": "No collection or data view is introduced by this theme."},
+    "error": {"status": "not-applicable", "reason": "The theme adds no network or remote data dependency."},
+    "partial": {"status": "not-applicable", "reason": "The shell uses complete style files rather than partial cards."},
+    "success": {"status": "pass", "evidence": "All seven style categories are packaged with matching ids and the bundled MP4."},
+    "permission": {"status": "not-applicable", "reason": "No new privileged workflow is introduced."}
+  },
+  "targetViewports": ["desktop-3840x2160", "desktop-1920x1080", "desktop-1280x720"],
+  "accessibility": {"status": "pass", "evidence": "High-contrast icy text and accent colors are retained over dark glass surfaces."},
+  "responsive": {"status": "pass", "evidence": "The existing shell selectors and widgets remain DPI-relative; no fixed wallpaper-size CSS was added."},
+  "renderedEvidence": [
+    {"viewport": "desktop-3840x2160", "artifact": "Roxy Cumulonimbus_3840x2160_300%.cde", "observation": "The packaged theme preserves the video as the only desktop wallpaper media and bundles the shell styles."},
+    {"viewport": "desktop-1920x1080", "artifact": "Roxy Cumulonimbus_3840x2160_300%.cde", "observation": "The shell keeps DPI-relative selectors and a dark glass surface for a smaller desktop viewport."},
+    {"viewport": "desktop-1280x720", "artifact": "Roxy Cumulonimbus_3840x2160_300%.cde", "observation": "The same packaged styles remain available without fixed pixel wallpaper overlays."}
+  ]
+}

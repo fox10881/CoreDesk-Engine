@@ -3,6 +3,10 @@
 #![windows_subsystem = "windows"]
 
 #[allow(dead_code)]
+#[path = "../src/accent.rs"]
+mod accent;
+
+#[allow(dead_code)]
 #[path = "../src/band.rs"]
 mod band;
 
