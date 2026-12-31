@@ -45,6 +45,12 @@ function Write-Checksum([string]$Path) {
 
 Push-Location -LiteralPath $root
 try {
+  # Flavors must never share a target directory: the second build would overwrite
+  # the first flavor's binaries in place, and a later -SkipBuild run could then
+  # package the wrong edition with no error. Isolate unless the caller overrode.
+  if ($Flavor -eq "shell2" -and $TargetDir -eq "target/package") {
+    $TargetDir = "target/package-shell2"
+  }
   $workspaceVersion = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
   if (-not $Version) { $Version = $workspaceVersion }
   if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or $Version -cne $workspaceVersion) {
