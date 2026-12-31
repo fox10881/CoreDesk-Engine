@@ -174,7 +174,7 @@ fn synth_spectrum(t: f32) -> SpectrumSnapshot {
     for (i, band) in snap.bands.iter_mut().enumerate() {
         let pos = i as f32 / (BANDS - 1) as f32;
         let envelope = (1.0 - pos).powf(1.6);
-        let wobble = ((i as f32 * 12.9898 + (t * 60.0).floor() * 78.233).sin() * 43758.5453)
+        let wobble = ((i as f32 * 12.9898 + (t * 60.0).floor() * 78.233).sin() * 43758.55)
             .fract()
             .abs();
         let drive = if pos < 0.25 {
@@ -216,17 +216,17 @@ fn dusk_backdrop(w: u32, h: u32) -> Vec<[u8; 4]> {
             let mut rgb = (r, g, b);
             // Stars: deterministic sparse specks in the upper half.
             if fy < 0.5 {
-                let hash = ((x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)) % 1000) as u32;
+                let hash = (x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)) % 1000;
                 if hash < 2 {
                     let twinkle = 120 + (hash * 60) as u8;
-                    rgb = (twinkle, twinkle, 255u8.min(twinkle + 30));
+                    rgb = (twinkle, twinkle, twinkle.saturating_add(30));
                 }
             }
             // Ground silhouette: the bottom 12 % falls to near-black.
             if fy > 0.88 {
                 rgb = (10, 10, 16);
             }
-            px[(y * w + x) as usize] = [rgb.0 as u8, rgb.1 as u8, rgb.2 as u8, 255];
+            px[(y * w + x) as usize] = [rgb.0, rgb.1, rgb.2, 255];
         }
     }
     px
@@ -243,7 +243,7 @@ fn lerp3(a: (u8, u8, u8), b: (u8, u8, u8), k: f32) -> (u8, u8, u8) {
 /// standard premultiplied-over operation, channels un-swizzled per pixel.
 fn composite_over_backdrop(fx_bgra: &[u8], backdrop: &[[u8; 4]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(fx_bgra.len());
-    for (i, chunk) in fx_bgra.chunks_exact(4).enumerate() {
+    for (i, chunk) in fx_bgra.as_chunks::<4>().0.iter().enumerate() {
         let (fb, fg, fr, fa) = (
             chunk[0] as u32,
             chunk[1] as u32,

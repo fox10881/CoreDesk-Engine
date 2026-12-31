@@ -510,7 +510,7 @@ impl WidgetCaptureSweep {
             let envelope = (1.0 - pos).powf(1.6);
             // Per-band motion: kick dominates down low, fast jitter up high,
             // with a deterministic hash wobble so neighbouring bands differ.
-            let wobble = ((fi * 12.9898 + (t * 60.0).floor() * 78.233).sin() * 43758.5453)
+            let wobble = ((fi * 12.9898 + (t * 60.0).floor() * 78.233).sin() * 43758.55)
                 .fract()
                 .abs();
             let drive = if pos < 0.25 {
