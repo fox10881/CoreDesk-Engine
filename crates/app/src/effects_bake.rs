@@ -35,7 +35,9 @@ const FRAME_DELAY_DEN: u16 = 10;
 /// Particle systems start empty — rain needs fall time, fireflies drift-in
 /// time — so the simulation pre-rolls this long before the first captured
 /// frame; frame one of a fresh system would be a nearly empty tile.
-const PREROLL_SECONDS: f32 = 2.2;
+/// 2.0 s lands frame one exactly on a kick peak (`beat_phase` 0) — the
+/// loudest instant of the synthetic bar — instead of a random off-beat.
+const PREROLL_SECONDS: f32 = 2.0;
 /// Bake intensity: the user's own intensity setting is irrelevant for a
 /// catalog photo — strong enough that the effect is unmistakable, short of
 /// filling the tile edge to edge.
@@ -142,7 +144,12 @@ impl EffectBaker {
             let x = w * 0.5 + (t * 2.4).sin() * w * 0.38;
             let y = h * 0.5 + (t * 4.8).sin() * h * 0.3;
             engine.set_cursor(x, y);
-            engine.set_button_down(false);
+            // Click bursts: one-tick presses every half second or so, so
+            // click-reactive systems (shatter) have shards mid-flight in
+            // every frame instead of an empty tile. Frame-sized pulses read
+            // as distinct clicks, not a held button.
+            let click_phase = (t * 2.0).fract();
+            engine.set_button_down(click_phase < 0.12);
         }
     }
 }
