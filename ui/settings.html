@@ -419,7 +419,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   [dir=rtl] .toggle.on::after { transform: translateX(-20px); }
   [dir=rtl] .toggle:not([aria-disabled=true]):hover::after { right: 2px; }
   [dir=rtl] .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(-17px); }
-  #clockStyleSel, #visualizerStyleSel, #desktopEffectSel { display:none; }
+  #clockStyleSel, #visualizerStyleSel, #desktopEffectSel, #taskbarStyleSel, #startMenuStyleSel, #notificationCenterStyleSel { display:none; }
   .style-picker { color:var(--text); background:#161c28; border:1px solid var(--card-stroke); border-radius:22px; padding:24px; width:980px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
   html.light .style-picker { background:#f4f6fa; }
   .style-picker::backdrop { background:#0009; }
@@ -540,11 +540,11 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
       <div class="card"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">显示桌面 (Win+D) 时</div></div></div>
         <select data-bind="showDesktop"><option value="keepVisible">保持栅栏可见</option><option value="hideWithDesktop">随桌面隐藏</option></select></div>
       <div class="card" id="taskbarStyleCard"><div class="l"><span class="ic">&#xE8FC;</span><div><div class="t">任务栏样式</div><div class="s">任务栏视觉主题；选择后立即生效</div></div></div>
-        <select id="taskbarStyleSel" data-bind="taskbarStyle" data-str></select></div>
+        <select id="taskbarStyleSel" data-bind="taskbarStyle" data-str hidden></select><button type="button" id="tbPickerOpen" aria-haspopup="dialog"></button></div>
       <div class="card" id="startMenuStyleCard"><div class="l"><span class="ic">&#xE8FC;</span><div><div class="t">开始菜单样式</div><div class="s">开始菜单视觉主题；选择后立即生效</div></div></div>
-        <select id="startMenuStyleSel" data-bind="startMenuStyle" data-str></select></div>
+        <select id="startMenuStyleSel" data-bind="startMenuStyle" data-str hidden></select><button type="button" id="smPickerOpen" aria-haspopup="dialog"></button></div>
       <div class="card" id="notificationCenterStyleCard"><div class="l"><span class="ic">&#xE91C;</span><div><div class="t">通知中心样式</div><div class="s">通知中心和操作中心视觉主题；选择后立即生效</div></div></div>
-        <select id="notificationCenterStyleSel" data-bind="notificationCenterStyle" data-str></select></div>
+        <select id="notificationCenterStyleSel" data-bind="notificationCenterStyle" data-str hidden></select><button type="button" id="ncPickerOpen" aria-haspopup="dialog"></button></div>
       <div class="card" id="feEffectCard"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">资源管理器背景效果</div><div class="s">ExplorerBlurMica 模糊、亚克力与云母 — 在专属窗口中实时预览并自定义</div></div></div>
         <div class="actions"><button id="feGlassAdvanced">高级设置</button></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE777;</span><div><div class="t">刷新外观</div><div class="s">重启资源管理器以获得全新状态 — 视觉效果与视频壁纸会自动恢复</div></div></div>
@@ -801,6 +801,27 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     <div id="fxPickerChoices" class="style-picker-choices" role="group" aria-labelledby="fxPickerTitle"></div>
   </div>
   <div class="modal-actions"><button type="button" id="fxPickerCancel">取消</button><button type="button" class="accent" id="fxPickerConfirm">确认</button></div>
+</dialog>
+<dialog id="tbPicker" class="style-picker" aria-labelledby="tbPickerTitle">
+  <div class="t" id="tbPickerTitle">任务栏样式</div>
+  <div class="clock-picker-body">
+    <div id="tbPickerChoices" class="style-picker-choices" role="group" aria-labelledby="tbPickerTitle"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="tbPickerCancel">取消</button><button type="button" class="accent" id="tbPickerConfirm">确认</button></div>
+</dialog>
+<dialog id="smPicker" class="style-picker" aria-labelledby="smPickerTitle">
+  <div class="t" id="smPickerTitle">开始菜单样式</div>
+  <div class="clock-picker-body">
+    <div id="smPickerChoices" class="style-picker-choices" role="group" aria-labelledby="smPickerTitle"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="smPickerCancel">取消</button><button type="button" class="accent" id="smPickerConfirm">确认</button></div>
+</dialog>
+<dialog id="ncPicker" class="style-picker" aria-labelledby="ncPickerTitle">
+  <div class="t" id="ncPickerTitle">通知中心样式</div>
+  <div class="clock-picker-body">
+    <div id="ncPickerChoices" class="style-picker-choices" role="group" aria-labelledby="ncPickerTitle"></div>
+  </div>
+  <div class="modal-actions"><button type="button" id="ncPickerCancel">取消</button><button type="button" class="accent" id="ncPickerConfirm">确认</button></div>
 </dialog>
 <div class="modal-veil" id="themeSwitchVeil" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tswTitle" aria-describedby="tswText">
@@ -1067,6 +1088,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    smGallery.syncLabel();
   }
 
   // Taskbar Style — the same {id, label, custom}-only contract; the resident
@@ -1084,6 +1106,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    tbGallery.syncLabel();
   }
 
   // Notification Center Style — the same {id, label, custom}-only contract;
@@ -1101,6 +1124,7 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
         return e;
       }));
     }
+    ncGallery.syncLabel();
   }
 
   // rustyfiles coexistence: the backend owns the facts; this row only renders the latest
@@ -1309,9 +1333,27 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     previewType: 'effectPreview', errorText: '无法加载效果预览',
     afterCommit: () => renderDesktopEffects(),
   });
+  const tbGallery = makeStylePicker({
+    picker: 'tbPicker', select: 'taskbarStyleSel', open: 'tbPickerOpen',
+    confirm: 'tbPickerConfirm', cancel: 'tbPickerCancel', choices: 'tbPickerChoices',
+    previewType: 'taskbarPreview', errorText: '无法加载样式预览',
+  });
+  const smGallery = makeStylePicker({
+    picker: 'smPicker', select: 'startMenuStyleSel', open: 'smPickerOpen',
+    confirm: 'smPickerConfirm', cancel: 'smPickerCancel', choices: 'smPickerChoices',
+    previewType: 'startMenuPreview', errorText: '无法加载样式预览',
+  });
+  const ncGallery = makeStylePicker({
+    picker: 'ncPicker', select: 'notificationCenterStyleSel', open: 'ncPickerOpen',
+    confirm: 'ncPickerConfirm', cancel: 'ncPickerCancel', choices: 'ncPickerChoices',
+    previewType: 'notifCenterPreview', errorText: '无法加载样式预览',
+  });
   function receiveClockPreview(m) { clockGallery.receive(m); }
   function receiveVizPreview(m) { vizGallery.receive(m); }
   function receiveEffectPreview(m) { fxGallery.receive(m); }
+  function receiveTaskbarPreview(m) { tbGallery.receive(m); }
+  function receiveStartMenuPreview(m) { smGallery.receive(m); }
+  function receiveNotifCenterPreview(m) { ncGallery.receive(m); }
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same
   // id = file stem = English name rule (`Styles\Visualizer Widget\<id>.html`).
@@ -2292,6 +2334,9 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     if (m.type === 'clockPreview') { receiveClockPreview(m); return; }
     if (m.type === 'vizPreview') { receiveVizPreview(m); return; }
     if (m.type === 'effectPreview') { receiveEffectPreview(m); return; }
+    if (m.type === 'taskbarPreview') { receiveTaskbarPreview(m); return; }
+    if (m.type === 'startMenuPreview') { receiveStartMenuPreview(m); return; }
+    if (m.type === 'notifCenterPreview') { receiveNotifCenterPreview(m); return; }
     if (m.type === 'state') {
       // A refused shortcut's message goes once the shortcut or Peek's switch changes (the CLI,
       // the switch on this page).
