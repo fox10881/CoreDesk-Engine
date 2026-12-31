@@ -60,6 +60,10 @@ jobs:
         # The independent shell-replacement product — own installer identity,
         # built with the shell2 cargo features into an isolated target dir.
         run: ./scripts/make-windows.ps1 -Flavor shell2 -Repository $env:PACKAGE_REPOSITORY
+      - name: Shell2 packaging smoke tests
+        env:
+          PACKAGE_REPOSITORY: ${{ github.repository }}
+        run: python scripts/test-windows-packaging.py --flavor shell2 --repository "$env:PACKAGE_REPOSITORY"
       - name: Generate release notes
         shell: pwsh
         run: python scripts/release_notes.py --to "$env:GITHUB_REF_NAME" --repo "${{ github.repository }}" --out dist/release-notes.md

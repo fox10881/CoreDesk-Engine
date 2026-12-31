@@ -44,6 +44,11 @@ jobs:
           # Separate invocation so the CLI's schemars feature is not unified into the app.
           cargo build --locked --release -p coredesk-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The shell2 flavor gates brand constants in coredesk-core that nothing
+          # in the default feature set compiles — without this check a one-sided
+          # constant addition builds green here and breaks the release workflow.
+          cargo check --locked -p coredesk -p coredesk-watchdog --features coredesk/shell2,coredesk-watchdog/shell2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install pinned Inno Setup compiler
         shell: pwsh
         run: ./scripts/setup-inno-ci.ps1
