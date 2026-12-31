@@ -12,12 +12,29 @@ use crate::bindings::{FindWindowExW, GetWindowRect, RECT};
 use crate::{HWND, desktop, monitors};
 use windows_core::PCWSTR;
 
-/// The primary taskbar's window (`Shell_TrayWnd` is unique — secondaries
-/// are `Shell_SecondaryTrayWnd`, unsupported by the widget for now).
+/// The primary taskbar's window. `Shell_TrayWnd` is unique *in a stock shell* — the
+/// band's own tray MITM host registers the same class, so enumeration must prove the
+/// shell owns the window: Progman's process is Explorer by definition, and a window of
+/// any other process is an imposter whatever it looks like. (The same validation the
+/// hide layer applies — a zero-size MITM window measured here once zeroed the band's
+/// strip and pinned it occluded.)
 pub fn primary_hwnd() -> Option<HWND> {
+    let shell_pid = desktop::window_pid(desktop::shell_window());
+    if shell_pid == 0 {
+        return None;
+    }
     let wide: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(Some(0)).collect();
-    let hwnd = unsafe { FindWindowExW(None, None, PCWSTR(wide.as_ptr()), PCWSTR::null()) };
-    (!hwnd.0.is_null()).then_some(hwnd)
+    // SAFETY: plain FFI calls; iteration walks the top-level siblings chain.
+    unsafe {
+        let mut hwnd = FindWindowExW(None, None, PCWSTR(wide.as_ptr()), PCWSTR::null());
+        while !hwnd.0.is_null() {
+            if desktop::window_pid(hwnd) == shell_pid {
+                return Some(hwnd);
+            }
+            hwnd = FindWindowExW(None, Some(hwnd), PCWSTR(wide.as_ptr()), PCWSTR::null());
+        }
+    }
+    None
 }
 
 /// The taskbar's screen rect — `None` while Explorer is mid-restart.
@@ -93,6 +110,8 @@ pub fn covered(bar: RECT, ours: HWND) -> bool {
     if !unsafe { GetWindowRect(crate::bindings::HWND(fg.0), &mut r) }.as_bool() {
         return false;
     }
+    // The band counts as covered when the foreign rect swallows it whole
+    // (4 px tolerance for rounded fullscreen edges).
     // The band counts as covered when the foreign rect swallows it whole
     // (4 px tolerance for rounded fullscreen edges).
     r.left <= bar.left + 4

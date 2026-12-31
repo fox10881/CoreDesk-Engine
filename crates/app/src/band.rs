@@ -345,7 +345,10 @@ impl BandHost {
                 start_path: None,
                 hover: None,
                 pressed: None,
-                occluded: false,
+                // Born hidden and *treated as* hidden: `set_occluded` only acts on
+                // transitions, so a `false` here would never show the strip — the
+                // first track tick's `set_occluded(false)` is the show.
+                occluded: true,
                 hidden: None,
                 preview: false,
                 pins: Vec::new(),
