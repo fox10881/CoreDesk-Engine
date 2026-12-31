@@ -688,19 +688,6 @@ impl View {
                 Ok(())
             })?;
             s.draw_text("×", &title, &rect(w - 34., 22., 28., 32.), &ink);
-            if self.power_menu {
-                glass_box(rect(mid - 142., h - 150., 284., 68.), self.radius)?;
-                s.draw_text(
-                    if self.power_confirm.is_some() {
-                        "Confirm       Cancel"
-                    } else {
-                        "Restart       Shut down"
-                    },
-                    &normal,
-                    &rect(mid - 125., h - 136., 250., 42.),
-                    &ink,
-                );
-            }
             let heading = if !query.is_empty() {
                 "Search results"
             } else if self.pinned_only {
@@ -828,6 +815,24 @@ impl View {
                 let area = rect(x, h - 66., 42., 42.);
                 glass_box(area, radius)?;
                 s.draw_text(g, &icon, &area, &ink);
+            }
+            if self.power_menu {
+                let menu = rect(mid - 142., h - 150., 284., 68.);
+                let g = self.glass;
+                let base = s.create_solid_brush(ColorF::new(g.r, g.g, g.b, 0.97))?;
+                s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &base);
+                s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &tint);
+                crate::outline(s, menu, self.radius)?;
+                s.draw_text(
+                    if self.power_confirm.is_some() {
+                        "Confirm       Cancel"
+                    } else {
+                        "Restart       Shut down"
+                    },
+                    &normal,
+                    &rect(mid - 125., h - 136., 250., 42.),
+                    &ink,
+                );
             }
             Ok(())
         })?;
