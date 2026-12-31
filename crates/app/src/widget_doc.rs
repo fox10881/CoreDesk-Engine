@@ -134,9 +134,15 @@ pub(crate) fn build_capture_document(category: &str, id: &str) -> Option<String>
 /// must carry its own photo: never show a different factory design as its preview.
 /// No widget document or script is executed when browsing the settings gallery.
 pub(crate) fn clock_thumbnail(id: &str) -> Option<String> {
-    let path = coredesk_core::styles_fs::resolve_widget_file(
-        coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id,
-    )?.with_extension("preview.png");
+    widget_thumbnail(coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id)
+}
+
+/// The gallery photo of any widget family: `<id>.preview.png` beside the
+/// resolved design file, size-capped and signature-checked exactly like the
+/// clock path. An animated APNG passes the same checks — it is a PNG.
+pub(crate) fn widget_thumbnail(dir: &str, id: &str) -> Option<String> {
+    let path = coredesk_core::styles_fs::resolve_widget_file(dir, id)?
+        .with_extension("preview.png");
     if std::fs::metadata(&path).ok()?.len() > 2 * 1024 * 1024 { return None; }
     let bytes = std::fs::read(path).ok()?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }

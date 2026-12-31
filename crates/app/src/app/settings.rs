@@ -1897,13 +1897,21 @@ impl App {
                     ));
                 }
             }
-            Some("clockPreview") => {
+            // Gallery photo lookup — one handler per widget family, same
+            // wire shape; the response echoes the request's type so the
+            // page's pickers never cross wires.
+            Some(kind @ ("clockPreview" | "vizPreview")) => {
                 if let (Some(id), Some(request), Some(host)) =
                     (v["id"].as_str(), v["request"].as_u64(), self.settings.as_ref())
                 {
-                    let image = crate::widget_doc::clock_thumbnail(id);
+                    let dir = if kind == "vizPreview" {
+                        coredesk_core::styles_fs::VISUALIZER_WIDGET_DIR
+                    } else {
+                        coredesk_core::styles_fs::CLOCK_WIDGET_DIR
+                    };
+                    let image = crate::widget_doc::widget_thumbnail(dir, id);
                     host.post_json(&serde_json::json!({
-                        "type": "clockPreview", "id": id,
+                        "type": kind, "id": id,
                         "request": request, "image": image,
                     }).to_string());
 
