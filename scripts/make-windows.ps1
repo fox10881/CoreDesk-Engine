@@ -3,6 +3,10 @@
 [CmdletBinding()]
 param(
   [ValidateSet("All", "Portable", "Installer")][string]$Format = "All",
+  # classic = the 1.x product; shell2 = the independent shell-replacement edition
+  # (CoreDesk Engine 2.0) — same payload layout, own installer identity, built
+  # with the workspace's shell2 cargo feature chain.
+  [ValidateSet("classic", "shell2")][string]$Flavor = "classic",
   [string]$Version = "",
   [string]$TargetDir = "target/package",
   [string]$Python = "python",
@@ -25,7 +29,16 @@ function Reset-Stage([string]$Path) {
 }
 
 function Write-Checksum([string]$Path) {
-  $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  # SHA256 through .NET rather than Get-FileHash: a polluted PSModulePath can
+  # shadow Microsoft.PowerShell.Utility with a partial foreign copy, and the
+  # packaging of a release must not depend on the host shell environment.
+  $stream = [IO.File]::OpenRead($Path)
+  try {
+    $bytes = [System.Security.Cryptography.SHA256]::Create().ComputeHash($stream)
+  } finally {
+    $stream.Dispose()
+  }
+  $hash = ([BitConverter]::ToString($bytes)).Replace("-", "").ToLowerInvariant()
   [IO.File]::WriteAllText("$Path.sha256", "$hash  $(Split-Path $Path -Leaf)`n", $utf8)
   Write-Host "Packed $Path"
 }
@@ -51,7 +64,13 @@ try {
     $env:PATH = (Join-Path $env:USERPROFILE ".cargo/bin") + ";" + $env:PATH
   }
   if (-not $SkipBuild) {
-    & cargo build --locked --release -p coredesk -p coredesk-watchdog -p coredesk-tap --target-dir $TargetDir
+    $featureArgs = @()
+    if ($Flavor -eq "shell2") {
+      # Both executables must carry the 2.0 identity — a shell2 app with a classic
+      # watchdog would restore the wrong product's state and lose the instance lock.
+      $featureArgs = @("--features", "coredesk/shell2,coredesk-watchdog/shell2")
+    }
+    & cargo build --locked --release -p coredesk -p coredesk-watchdog -p coredesk-tap --target-dir $TargetDir @featureArgs
     if ($LASTEXITCODE -ne 0) { throw "App/watchdog build failed" }
     # Keep the CLI's schemars feature out of the GUI executable.
     & cargo build --locked --release -p coredesk-cli --target-dir $TargetDir
@@ -71,6 +90,7 @@ try {
   $distRoot = Join-Path $root "dist"
   $stagingRoot = [IO.Path]::GetFullPath((Join-Path $distRoot ".staging"))
   $baseName = "coredesk-v$Version-x64"
+  if ($Flavor -eq "shell2") { $baseName = "coredesk2-v$Version-x64" }
   $common = Join-Path $stagingRoot "$baseName-common"
   Reset-Stage $common
   foreach ($exe in @("coredesk.exe", "coredesk-watchdog.exe", "coredesk-cli.exe", "coredesk_tap.dll")) {
@@ -108,7 +128,20 @@ try {
       Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
       Write-Checksum $zip
     } else {
-      & $Iscc --quiet "--define=PayloadDir=$stage" "--define=AppVersion=$Version" "--define=Repository=$Repository" "--output-dir=$distRoot" "--output-filename=$baseName-setup" packaging/inno/coredesk.iss
+      # One array splatted in a single shot: mixing literal arguments with a
+      # splat makes Windows PowerShell 5.1 re-quote them, and ISCC then reads a
+      # define as a second script filename.
+      $isccArgs = @(
+        "--quiet",
+        "--define=PayloadDir=$stage",
+        "--define=AppVersion=$Version",
+        "--define=Repository=$Repository",
+        "--output-dir=$distRoot",
+        "--output-filename=$baseName-setup"
+      )
+      if ($Flavor -eq "shell2") { $isccArgs += "--define=Shell2" }
+      $isccArgs += "packaging/inno/coredesk.iss"
+      & $Iscc @isccArgs
       if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       Write-Checksum (Join-Path $distRoot "$baseName-setup.exe")
     }
