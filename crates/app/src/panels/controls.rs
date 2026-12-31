@@ -1,5 +1,5 @@
 //! Preview-only system controls. Reading the panel never writes to an endpoint.
-use coredesk_platform::{HWND, msg, status, window};
+use coredesk_platform::{HWND, msg, status, window, wlan};
 use coredesk_render::{ColorF, DrawingSession, Rect, RoundedRect, TextFormat};
 use windows::Win32::{
     Media::Audio::{
@@ -37,10 +37,27 @@ impl Snapshot {
     }
 }
 
+#[derive(PartialEq, Clone, Copy)]
+enum Page {
+    Main,
+    WiFi,
+}
+
 pub struct Controls {
     state: Snapshot,
     dragging: bool,
     failed: bool,
+    page: Page,
+    wlan: Option<wlan::Wlan>,
+    iface: Option<windows::core::GUID>,
+    networks: Vec<wlan::Network>,
+    /// 1 Hz ticks since the last scan request — the driver is re-poked
+    /// every few seconds while the networks page is open.
+    scan_tick: u32,
+    /// The ssid a connect was requested for, with the moment of the
+    /// request — painted as "Connecting…" until the scan list's connected
+    /// flag confirms it, abandoned after fifteen seconds.
+    connecting: Option<(String, std::time::Instant)>,
 }
 
 fn level_at(x: f32, w: f32) -> u8 {
@@ -65,18 +82,57 @@ fn update_audio(level: Option<u8>) -> windows::core::Result<()> {
 
 impl Controls {
     pub fn new() -> Self {
+        let wlan = wlan::Wlan::open();
+        let iface = wlan
+            .as_ref()
+            .and_then(|w| w.interfaces().into_iter().next())
+            .map(|i| i.guid);
         Self {
             state: Snapshot::read(),
             dragging: false,
             failed: false,
+            page: Page::Main,
+            wlan,
+            iface,
+            networks: Vec::new(),
+            scan_tick: 0,
+            connecting: None,
         }
     }
     pub fn refresh(&mut self) -> bool {
         let state = Snapshot::read();
-        if state == self.state {
+        let mut dirty = state != self.state;
+        self.state = state;
+        if self.page == Page::WiFi {
+            dirty |= self.refresh_networks();
+        }
+        dirty
+    }
+
+    /// Reads the driver's newest scan results; every sixth tick also asks
+    /// for a fresh scan. Returns whether anything visible changed.
+    fn refresh_networks(&mut self) -> bool {
+        let (Some(wlan), Some(iface)) = (self.wlan.as_ref(), self.iface.as_ref()) else {
+            return false;
+        };
+        self.scan_tick += 1;
+        if self.scan_tick % 6 == 1 {
+            wlan.scan(iface);
+        }
+        let mut nets = wlan.networks(iface);
+        nets.truncate(6);
+        // A pending connect resolves when the scan list reports it joined,
+        // or is abandoned after fifteen unanswered seconds.
+        if let Some((pending, since)) = self.connecting.as_ref() {
+            let landed = nets.iter().any(|n| n.ssid == *pending && n.connected);
+            if landed || since.elapsed().as_secs() > 15 {
+                self.connecting = None;
+            }
+        }
+        if nets == self.networks {
             return false;
         }
-        self.state = state;
+        self.networks = nets;
         true
     }
     fn change(&mut self, level: Option<u8>) -> Response {
@@ -102,6 +158,9 @@ impl Controls {
             msg::hi_i16(lp) as f32 / scale,
         );
         let inside = (51.0..w - 72.).contains(&x);
+        if self.page == Page::WiFi {
+            return Some(self.handle_wifi(hwnd, m, wp, x, y));
+        }
         Some(match m {
             msg::WM_KEYDOWN if matches!(wp, 37..=40) => {
                 let level = self.state.audio?.0;
@@ -136,6 +195,21 @@ impl Controls {
 
             msg::WM_LBUTTONUP if x < 50. && (234. ..274.).contains(&y) => self.change(None),
             msg::WM_LBUTTONUP => {
+                if let Some(i) = (0..6).find(|i| {
+                    let r = tile(*i);
+                    x >= r.left && x < r.right && y >= r.top && y < r.bottom + 27.
+                }) && i == 0
+                {
+                    // The benchmark tile opens our own networks page — scan
+                    // data is freshest when the page opens.
+                    self.page = Page::WiFi;
+                    self.scan_tick = 0;
+                    if let (Some(wlan), Some(iface)) = (self.wlan.as_ref(), self.iface.as_ref()) {
+                        wlan.scan(iface);
+                    }
+                    self.refresh_networks();
+                    return Some(Response::Paint);
+                }
                 let page = if let Some(i) = (0..6).find(|i| {
                     let r = tile(*i);
                     x >= r.left && x < r.right && y >= r.top && y < r.bottom + 27.
@@ -161,6 +235,53 @@ impl Controls {
             _ => return None,
         })
     }
+    /// Row geometry of the networks page — one source for paint and input.
+    fn wifi_row(i: usize) -> Rect {
+        Rect::from_xywh(12., 56. + 44. * i as f32, 336., 40.)
+    }
+
+    /// Input on the networks page: back-arrow returns, a row joins or drops
+    /// its network, everything else is noise.
+    fn handle_wifi(&mut self, hwnd: HWND, m: u32, wp: usize, x: f32, y: f32) -> Response {
+        let _ = (hwnd, wp);
+        // No Escape handling here: the popup's own arm closes the whole
+        // flyout first — the exact fidelity of the real quick settings.
+        if m != msg::WM_LBUTTONUP {
+            return Response::Ignore;
+        }
+        // Back chevron — top-left.
+        if x < 52. && y < 52. {
+            self.page = Page::Main;
+            return Response::Paint;
+        }
+        let row = (0..self.networks.len().min(6)).find(|i| {
+            let r = Self::wifi_row(*i);
+            x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        });
+        let Some(i) = row else {
+            return Response::Ignore;
+        };
+        let Some(n) = self.networks.get(i).cloned() else {
+            return Response::Ignore;
+        };
+        let (Some(wlan), Some(iface)) = (self.wlan.as_ref(), self.iface.as_ref()) else {
+            return Response::Ignore;
+        };
+        if n.connected {
+            wlan.disconnect(iface);
+        } else if let Some(profile) = n.profile.as_ref() {
+            if wlan.connect(iface, profile) {
+                self.connecting = Some((n.ssid.clone(), std::time::Instant::now()));
+            }
+        } else {
+            // No saved profile — the password flow lives in Windows settings
+            // for now; jumping straight to it is the honest fallback.
+            let _ = status::open_settings_page("network-wifi");
+            return Response::Close;
+        }
+        Response::Paint
+    }
+
     pub fn paint(
         &self,
         s: &DrawingSession<'_>,
@@ -177,6 +298,9 @@ impl Controls {
         };
         let icon = format("Segoe Fluent Icons", 16.)?;
         let label = format("Segoe UI", 12.)?;
+        if self.page == Page::WiFi {
+            return self.paint_wifi(s, w, h, radius);
+        }
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let black = s.create_solid_brush(ColorF::new(0., 0., 0., 1.))?;
         let dark = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
@@ -271,6 +395,128 @@ impl Controls {
                 &rect(10., 296., 180., 30.),
                 &ink,
             );
+        }
+        Ok(())
+    }
+}
+
+impl Controls {
+    /// The networks page: header with a back chevron, then up to six rows —
+    /// signal glyph, ssid, state line — over the panel's own glass.
+    fn paint_wifi(
+        &self,
+        s: &DrawingSession<'_>,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> windows_core::Result<()> {
+        use coredesk_render::{ParagraphAlignment, TextAlignment};
+        let centered = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Center)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let left = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Leading)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let icon = centered("Segoe Fluent Icons", 16.)?;
+        let title = left("Segoe UI", 14.)?;
+        let ssid_fmt = left("Segoe UI", 13.)?;
+        let detail = left("Segoe UI", 11.)?;
+        let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
+        let dim = s.create_solid_brush(ColorF::new(0.72, 0.72, 0.74, 1.))?;
+        let row_fill = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
+        let live = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
+        let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
+        let rect = Rect::from_xywh;
+        super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
+
+        // Header: ‹ back chevron + title.
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(rect(10., 10., 36., 36.), radius),
+            &row_fill,
+        );
+        s.draw_text("\u{E72B}", &icon, &rect(10., 10., 36., 36.), &ink);
+        s.draw_text("Wi-Fi", &title, &rect(54., 10., 200., 36.), &ink);
+        s.fill_rect(&rect(0., 52.5, w, 1.), &line);
+
+        if self.networks.is_empty() {
+            let empty = centered("Segoe UI", 12.)?;
+            let msg = if self.iface.is_none() {
+                "No wireless adapter"
+            } else {
+                "Scanning…"
+            };
+            s.draw_text(msg, &empty, &rect(0., 140., w, 40.), &dim);
+            return Ok(());
+        }
+
+        for (i, n) in self.networks.iter().take(6).enumerate() {
+            let r = Self::wifi_row(i);
+            let connected = n.connected;
+            let joining = self
+                .connecting
+                .as_ref()
+                .is_some_and(|(ssid, _)| ssid == &n.ssid);
+            s.fill_rounded_rect(
+                &RoundedRect::uniform(r, 8.),
+                if connected { &live } else { &row_fill },
+            );
+            // Signal glyph — the fan arcs scale with quality: full fan at
+            // 67+, mid at 34+, the lone dot below.
+            let glyph = if n.signal >= 34 {
+                "\u{E701}"
+            } else {
+                "\u{E872}"
+            };
+            s.draw_text(glyph, &icon, &rect(r.left + 4., r.top, 36., 40.), &ink);
+            let name = if n.ssid.chars().count() > 24 {
+                format!("{}\u{2026}", n.ssid.chars().take(22).collect::<String>())
+            } else {
+                n.ssid.clone()
+            };
+            s.draw_text(
+                &name,
+                &ssid_fmt,
+                &rect(r.left + 44., r.top, 200., 20.),
+                &ink,
+            );
+            let state = if connected {
+                "Connected".to_string()
+            } else if joining {
+                "Connecting\u{2026}".to_string()
+            } else if n.secured {
+                format!("Secured \u{00B7} {}%", n.signal)
+            } else {
+                format!("Open \u{00B7} {}%", n.signal)
+            };
+            s.draw_text(
+                &state,
+                &detail,
+                &rect(r.left + 44., r.top + 19., 200., 19.),
+                &dim,
+            );
+            // Trailing affordances: lock for secured, check for the live one,
+            // chevron when joining is possible without a password.
+            if connected {
+                s.draw_text(
+                    "\u{E73E}",
+                    &icon,
+                    &rect(r.right - 36., r.top, 32., 40.),
+                    &ink,
+                );
+            } else if n.secured {
+                s.draw_text(
+                    "\u{E72E}",
+                    &icon,
+                    &rect(r.right - 36., r.top, 32., 40.),
+                    &dim,
+                );
+            }
         }
         Ok(())
     }
