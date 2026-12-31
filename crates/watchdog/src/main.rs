@@ -43,7 +43,8 @@ fn main() {
     }
 
     // Block until the parent exits (or fails to open → it is already gone).
-    process::wait_for_process_exit(pid);
+    let ready = format!("CoreDeskEngine.Guard.{}.{}", pid, std::process::id());
+    process::wait_with_ready_signal(pid, Some(&ready));
     if let Some(d) = &logdir {
         logline(
             d,
