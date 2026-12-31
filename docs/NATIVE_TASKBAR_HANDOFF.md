@@ -14,6 +14,49 @@ describes *reality as built and measured*.
 
 ---
 
+---
+
+## 0.5 — 2026-12-31 status update — READ THIS FIRST, it supersedes stale rows below
+
+> **للمستخدم:** الشريط الآن يحمل هوية 2.0 مستقلة ("CoreDesk Shell"، نكهة `shell2`)،
+> ومثبّتها الخاص يُبنى بـ `packaging/make-windows.ps1 -Flavor shell2`، وسلسلة CI
+> تبني النكهتين. التحقق الحي الشامل جنبًا إلى جنب مع 1.x ما زال معلّقًا.
+
+### Closed since 2026-12-26 — verified live unless noted
+
+| Was open | Now |
+|---|---|
+| §4.1 status-glyph click bug | Resolved in practice — the status cluster now opens **our own** controls panel; verified live repeatedly (every WiFi/power verification flowed through it). The original miss was never root-caused because the click target itself was replaced. |
+| §4.2.1 hidden-icons overflow | **Baseline shipped** (`05bab6e`+`0110d57`): a chevron at the strip's left edge appears whenever hidden icons exist; clicking opens a menu of their tooltips and the pick delivers a left-click. The grid flyout with right-click delivery remains the upgrade path — deliberately not built blind (needs live verification). |
+| §4.3 jump lists | Done and verified live: right-click a task button — pin/unpin state read live, minimize/restore/close adaptive to window state, dark-theme-native menus. |
+| §4.3 drag-reorder | Done for task buttons, with persisted order. |
+| §4.3 hover thumbnails | Done and verified live: DWM live thumbnails, dwell-then-show, retarget while dwelling, hide on leave. **Process lesson**: those bindings were hand-written into the generated `bindings.rs`; today's regeneration wiped them. They now come from `tools/bindgen/platform.txt` — NEVER hand-edit generated bindings, the manifest is the only safe surface. Bonus truth: the metadata emits the struct `packed(1)` where the hand-written `repr(C)` only survived through a padding coincidence. |
+| §4.5 quick-settings fallback | Landscape changed — the controls panel is **our own surface** now, not a fallback: WiFi networks page (real scan, signal-sorted, connect/disconnect plumbing probe-verified, live state reading verified), power-modes page (the documented 24H2 `Power*EffectiveOverlayMode` trio), volume slider with mute. Tiles without a backend still degrade to their ms-settings page — honest degradation, not a defect. |
+| Start-menu power | Completed and verified live visually: vertical three-row menu (sleep/shutdown/restart) — sleep fires instantly (resumable), destructive actions confirm first. |
+| Start pins | Persist across sessions. |
+| Win+X | Done: the real `%LOCALAPPDATA%\Microsoft\Windows\WinX` groups enumerated, nested flat in group order, `(disabled)` entries skipped. |
+| Middle-click | New instance per the shell contract: merged button → pin's link, else the running executable. |
+| System accent | The panels and band accents now follow the real system accent (`DwmGetColorizationColor`-family reading in `app/accent.rs`) instead of PBZ's crimson — verified live: panel borders glow the user's blue. The crimson was a PBZ-identity leak; most themes map accent to `SystemAccentColor` anyway. |
+| Occlusion root cause | **The intermittent invisible band is fixed** (`0846639`): the MITM window impersonating `Shell_TrayWnd` was captured by the band's own measurement, returning a zero rect and triggering permanent occlusion. Explorer-ownership proof now gates the measurement — same pattern the conceal layer already used. |
+
+### Still open — honestly scoped
+
+- **Bluetooth tile** — requires expanding the fixed-coordinate tile grid (third row collides with the audio-slider zone). Full layout redesign; not blind-safe. The WinRT path is confirmed available (`windows` 0.62 carries `Devices_Radios`/`Devices_Bluetooth`/`Devices_Enumeration`).
+- **Night light / focus assist / airplane toggles** — no clean documented path (binary registry blobs / restricted surfaces); tiles degrade to settings pages.
+- **Multi-monitor bands, auto-hide, badges/progress rings, flash dots** — untouched.
+- **Tray icon persisted ordering, dead-owner sweeping** — untouched.
+- **Live verification of the 2.0 product side-by-side with 1.x** — postponed at user request (they need the machine); all 2.0 work since has been gate-verified only.
+- **Comprehensive live test deferred**: power-mode page, middle-click, overflow chevron, Win+X, persisted pins are gate-verified but NOT yet live-verified. The first live session must smoke-test them before building further.
+
+### Operational lessons added today
+
+- **Never hand-edit anything under `crates/*/src/*bindings*.rs`** — they are regenerated from `tools/bindgen/*.txt` by `cargo run -p tool_bindgen`; CI diffs them. Add the name to the manifest, regenerate, adapt consumers to the metadata-accurate signatures.
+- **`Get-FileHash` is environment-poisoned on this machine** (`PSModulePath` hijacked by a foreign module shadowing the system one). The packaging script now computes SHA256 through raw .NET — immune to profile pollution.
+- **Process cleanup order matters**: kill the app first, let the watchdog restore, never mass-kill both — the restore chain breaks and leaves the real taskbar hidden with no band.
+- **Inno `-d` defines don't survive PowerShell 5.1 argument merging** — pass them in one argument array, not splatted loose strings.
+
+---
+
 ## 1. Vision — what we are building and why
 
 CoreDesk Engine v1.3.5 currently styles the Windows taskbar by injecting into Explorer's
@@ -34,9 +77,9 @@ Milestones (from `docs/NATIVE_TASKBAR.md` §5):
 | M0 — probes | hide/restore + flyout validation | ✅ done, evidence in `.cache/tbprobe/` |
 | M1 — skeleton band | guarded hide + watchdog + band renders material/start/clock + start/clock open Windows panels | ✅ done, validated live |
 | M2 — task buttons | enumeration, icons, click-to-focus | ✅ done, validated live |
-| M3 — tray MITM | forwarding host, strip, click engine, status cluster | 🟡 ~85% — core loop validated live; overflow panel + ordering + one click-hit bug remain |
-| M4 — parity | jump lists, badges, progress, drag-reorder, multi-monitor, auto-hide | ⬜ not started |
-| M5 — theme GA | `NativeBandSpec` converter, PBZ first, per-theme settings UI | ⬜ not started |
+| M3 — tray MITM | forwarding host, strip, click engine, status cluster | ✅ done 2026-12-31 — overflow baseline shipped; ordering + dead-owner sweeping remain as polish |
+| M4 — parity | jump lists, badges, progress, drag-reorder, multi-monitor, auto-hide | 🟡 ~60% — jump lists, drag-reorder, hover thumbnails, middle-click, Win+X done; multi-monitor, auto-hide, badges/progress, flash dots remain |
+| M5 — theme GA | `NativeBandSpec` converter, PBZ first, per-theme settings UI | 🟡 shell2 flavor shipped with installer + CI chain; per-theme catalog conversion remains |
 
 ---
 
