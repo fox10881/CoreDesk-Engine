@@ -15,6 +15,7 @@ top of that self-healing.
 
 | App version | Windows build | UBR | Result | Date | Source |
 |---|---|---|---|---|---|
+| 1.3.7 | 26300 | 10251 | Widget gallery previews verified live end-to-end: offscreen visualizer bake (animated), headless Direct2D effects bake, automatic bake of user-imported widgets in production, WebView host close-crash fix verified by repro. Other Windows builds have not been verified live for this release. | 2026-12-31 | dev |
 | 1.3.6 | 26300 | 10251 | Passed live H.264 hardware decode, Direct3D 11 presentation and preview capture with a 4K source. Other Windows builds have not been verified live for this release. | 2026-12-30 | dev |
 | 1.3.5 | 26300 | 10251 | Stable — taskbar styling live (then correctly yielded while the rustyfiles dock owns the shell), full rustyfiles coexistence cycle verified end-to-end: surface yield/restore with notifications, color-sync theme ping-pong, live-wallpaper negotiation, folder routing, reclaim-desktop button, zero `NoDiag` trips | 2026-12-17 | dev |
 | 1.3.5 | 26300 | 9974 | Stable — taskbar/Start/Notification Center (incl. `ShellExperienceHost`)/Quick Settings all styled, glass taskbar widget live-verified, zero `NoDiag` trips | 2026-11-20 | dev |
