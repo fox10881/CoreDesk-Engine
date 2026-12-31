@@ -13,6 +13,19 @@
 #define ProductName "CoreDesk Engine"
 #define CurrentRunName "CoreDeskEngine"
 #define AppMutexNames "Local\CoreDeskEngine.SingleInstance"
+#define ThemeProgid "CoreDeskEngine.Theme"
+#define ThemeProgidLabel "CoreDesk Engine Theme"
+; The shell-replacement edition (`cargo build --features shell2`) installs fully
+; side-by-side with the classic product: own AppId, install folder, startup entry,
+; mutexes and theme association — neither installer ever touches the other's files.
+#ifdef Shell2
+  #define ProductId "DayuanJiang.CoreDesk2"
+  #define ProductName "CoreDesk Engine 2.0"
+  #define CurrentRunName "CoreDeskEngine2"
+  #define AppMutexNames "Local\CoreDeskEngine2.SingleInstance"
+  #define ThemeProgid "CoreDeskEngine2.Theme"
+  #define ThemeProgidLabel "CoreDesk Engine 2.0 Theme"
+#endif
 ; Integration tests compile this same script with an isolated identity. The public
 ; packaging command never sets TestIdentity; test installers must never be shipped.
 #ifdef TestIdentity
@@ -100,11 +113,11 @@ Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\coredesk.exe"; WorkingDir
 ; .cde theme association (per-user install → HKCU\Software\Classes). Double-click hands the
 ; archive to `coredesk.exe` as a positional arg, which imports it — or forwards it to the
 ; running instance. Legacy .peco files stay openable via "Open with" but are not claimed.
-Root: HKCU; Subkey: "Software\Classes\.cde"; ValueType: string; ValueData: "CoreDeskEngine.Theme"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\.cde\OpenWithProgids"; ValueType: string; ValueName: "CoreDeskEngine.Theme"; ValueData: ""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\CoreDeskEngine.Theme"; ValueType: string; ValueData: "CoreDesk Engine Theme"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\CoreDeskEngine.Theme\DefaultIcon"; ValueType: string; ValueData: "{app}\coredesk.exe,0"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\CoreDeskEngine.Theme\shell\open\command"; ValueType: string; ValueData: """{app}\coredesk.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\.cde"; ValueType: string; ValueData: "{#ThemeProgid}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\.cde\OpenWithProgids"; ValueType: string; ValueName: "{#ThemeProgid}"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#ThemeProgid}"; ValueType: string; ValueData: "{#ThemeProgidLabel}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#ThemeProgid}\DefaultIcon"; ValueType: string; ValueData: "{app}\coredesk.exe,0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#ThemeProgid}\shell\open\command"; ValueType: string; ValueData: """{app}\coredesk.exe"" ""%1"""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\coredesk.exe\SupportedTypes"; ValueType: string; ValueName: ".cde"; ValueData: ""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\coredesk.exe\SupportedTypes"; ValueType: string; ValueName: ".peco"; ValueData: ""; Flags: uninsdeletekey
 
