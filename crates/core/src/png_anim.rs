@@ -144,6 +144,135 @@ pub fn encode_still(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Str
     )
 }
 
+
+/// Walk a PNG's chunk directory without copying payloads. Exposed inside the
+/// crate for the assembler — the layout validation the gallery already does
+/// (signature, size ceiling) stays the caller's job.
+fn png_chunks(bytes: &[u8]) -> Result<Vec<([u8; 4], usize, usize)>, String> {
+    const PNG_SIG: &[u8; 8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 8 || !bytes.starts_with(PNG_SIG) {
+        return Err("not a PNG".into());
+    }
+    let mut chunks = Vec::new();
+    let mut pos = 8usize;
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        if pos + 12 + len > bytes.len() {
+            return Err("truncated chunk".into());
+        }
+        let kind: [u8; 4] = bytes[pos + 4..pos + 8].try_into().map_err(|_| "chunk kind")?;
+        chunks.push((kind, pos + 8, len));
+        pos += 12 + len;
+        if &kind == b"IEND" {
+            break;
+        }
+    }
+    Ok(chunks)
+}
+
+/// Splice already-encoded PNG frames into one APNG — no decode/re-encode
+/// round trip, so the exact pixels the renderer produced survive.
+///
+/// This is the path the WebView2 `CapturePreview` bake uses: every frame
+/// arrives as a complete PNG whose IDAT payload is already a valid deflate
+/// stream of that frame's scanlines, which is precisely what an APNG frame
+/// chunk carries. All frames must share one IHDR (dimensions, bit depth,
+/// colour type); any ancillary chunks (gamma, colour profiles) are taken
+/// from the first frame ahead of its IDAT, the rest are dropped.
+pub fn assemble_apng(png_frames: &[&[u8]], delay_num: u16, delay_den: u16) -> Result<Vec<u8>, String> {
+    if png_frames.is_empty() {
+        return Err("no frames".into());
+    }
+    let first_chunks = png_chunks(png_frames[0])?;
+    if png_frames.len() == 1 {
+        return Ok(png_frames[0].to_vec());
+    }
+    let ihdr = first_chunks
+        .first()
+        .filter(|(kind, _, _)| kind == b"IHDR")
+        .ok_or("first frame missing IHDR")?;
+    let ihdr_bytes = &png_frames[0][ihdr.1..ihdr.1 + ihdr.2];
+    if ihdr.2 != 13 {
+        return Err("bad IHDR length".into());
+    }
+
+    // Collect per-frame concatenated IDAT payloads, validating one shared IHDR.
+    let mut frame_idats: Vec<Vec<u8>> = Vec::with_capacity(png_frames.len());
+    for frame in png_frames {
+        let chunks = png_chunks(frame)?;
+        let this_ihdr = chunks
+            .first()
+            .filter(|(kind, _, _)| kind == b"IHDR")
+            .ok_or("frame missing IHDR")?;
+        if &frame[this_ihdr.1..this_ihdr.1 + this_ihdr.2] != ihdr_bytes {
+            return Err("frame IHDRs differ".into());
+        }
+        let mut idat = Vec::new();
+        for (kind, start, len) in &chunks {
+            if kind == b"IDAT" {
+                idat.extend_from_slice(&frame[*start..*start + *len]);
+            }
+        }
+        if idat.is_empty() {
+            return Err("frame carries no IDAT".into());
+        }
+        frame_idats.push(idat);
+    }
+
+    let mut out = Vec::with_capacity(frame_idats.iter().map(Vec::len).sum::<usize>() + 512);
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    chunk(&mut out, b"IHDR", ihdr_bytes);
+
+    // Ancillary chunks ahead of the first frame's IDAT (PLTE/tRNS/gAMA…) —
+    // only those legal before IDAT, and never another animation directory.
+    const PRE_IDAT_KEEP: &[&[u8; 4]] = &[b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"pHYs"];
+    for (kind, start, len) in &first_chunks {
+        if kind == b"IDAT" {
+            break;
+        }
+        if PRE_IDAT_KEEP.iter().any(|k| k == &kind) {
+            chunk(&mut out, kind, &png_frames[0][*start..*start + *len]);
+        }
+    }
+
+    let mut actl = Vec::with_capacity(8);
+    actl.extend_from_slice(&(frame_idats.len() as u32).to_be_bytes());
+    actl.extend_from_slice(&0u32.to_be_bytes());
+    chunk(&mut out, b"acTL", &actl);
+
+    // Dimensions straight from the shared IHDR for the frame controls.
+    let width = u32::from_be_bytes([ihdr_bytes[0], ihdr_bytes[1], ihdr_bytes[2], ihdr_bytes[3]]);
+    let height = u32::from_be_bytes([ihdr_bytes[4], ihdr_bytes[5], ihdr_bytes[6], ihdr_bytes[7]]);
+
+    let mut seq: u32 = 0;
+    for (index, idat) in frame_idats.iter().enumerate() {
+        let mut fctl = Vec::with_capacity(26);
+        fctl.extend_from_slice(&seq.to_be_bytes());
+        seq += 1;
+        fctl.extend_from_slice(&width.to_be_bytes());
+        fctl.extend_from_slice(&height.to_be_bytes());
+        fctl.extend_from_slice(&0u32.to_be_bytes());
+        fctl.extend_from_slice(&0u32.to_be_bytes());
+        fctl.extend_from_slice(&delay_num.to_be_bytes());
+        fctl.extend_from_slice(&delay_den.to_be_bytes());
+        fctl.push(0);
+        fctl.push(0);
+        chunk(&mut out, b"fcTL", &fctl);
+        if index == 0 {
+            chunk(&mut out, b"IDAT", idat);
+        } else {
+            let mut fdat = Vec::with_capacity(4 + idat.len());
+            fdat.extend_from_slice(&seq.to_be_bytes());
+            seq += 1;
+            fdat.extend_from_slice(idat);
+            chunk(&mut out, b"fdAT", &fdat);
+        }
+    }
+
+    chunk(&mut out, b"IEND", &[]);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +363,54 @@ mod tests {
             let row = &raw[y * stride + 1..(y + 1) * stride];
             assert_eq!(row, &frame.rgba[y * 24..(y + 1) * 24]);
         }
+    }
+
+
+    #[test]
+    fn assemble_splices_real_png_frames() {
+        // Build two single-frame APNGs with the local encoder, strip them back
+        // to plain PNG bytes (they are valid PNGs), and splice them.
+        let a = gradient_frame(8, 4, 0);
+        let b = gradient_frame(8, 4, 90);
+        let png_a = encode_apng(std::slice::from_ref(&a), 1, 10).expect("a");
+        let png_b = encode_apng(std::slice::from_ref(&b), 1, 10).expect("b");
+        let joined = assemble_apng(&[&png_a, &png_b], 1, 10).expect("splice");
+        assert_eq!(&joined[1..4], b"PNG");
+        let names: Vec<String> = {
+            let mut v = Vec::new();
+            let mut pos = 8usize;
+            while pos + 8 <= joined.len() {
+                let len = u32::from_be_bytes([joined[pos], joined[pos + 1], joined[pos + 2], joined[pos + 3]]) as usize;
+                v.push(String::from_utf8_lossy(&joined[pos + 4..pos + 8]).into_owned());
+                pos += 12 + len;
+            }
+            v
+        };
+        assert_eq!(names, vec!["IHDR", "acTL", "fcTL", "IDAT", "fcTL", "fdAT", "IEND"]);
+        // Both frames must survive: the spliced stream is longer than either input frame's IDAT alone.
+        assert!(joined.len() > png_a.len());
+    }
+
+    #[test]
+    fn assemble_rejects_dimension_mismatch() {
+        let a = gradient_frame(8, 4, 0);
+        let b = gradient_frame(4, 4, 0);
+        let png_a = encode_apng(std::slice::from_ref(&a), 1, 10).expect("a");
+        let png_b = encode_apng(std::slice::from_ref(&b), 1, 10).expect("b");
+        assert!(assemble_apng(&[&png_a, &png_b], 1, 10).is_err());
+    }
+
+    #[test]
+    fn assemble_single_frame_passthrough() {
+        let a = gradient_frame(4, 4, 0);
+        let png_a = encode_apng(std::slice::from_ref(&a), 1, 10).expect("a");
+        let joined = assemble_apng(&[&png_a], 1, 10).expect("one");
+        assert_eq!(joined, png_a);
+    }
+
+    #[test]
+    fn assemble_rejects_non_png() {
+        assert!(assemble_apng(&[b"not a png"], 1, 10).is_err());
     }
 
     #[test]
