@@ -130,20 +130,6 @@ pub(crate) fn build_capture_document(category: &str, id: &str) -> Option<String>
     Some(inject_csp(stripped, is_viz))
 }
 
-/// Static English photo beside the resolved widget document. A custom override
-/// must carry its own photo: never show a different factory design as its preview.
-/// No widget document or script is executed when browsing the settings gallery.
-pub(crate) fn clock_thumbnail(id: &str) -> Option<String> {
-    widget_thumbnail(coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id)
-}
-
-/// The gallery photo of any widget family: `<id>.preview.png` beside the
-/// resolved design file, size-capped and signature-checked exactly like the
-/// clock path. An animated APNG passes the same checks — it is a PNG.
-pub(crate) fn widget_thumbnail(dir: &str, id: &str) -> Option<String> {
-    style_thumbnail(dir, id, "html")
-}
-
 /// Gallery photo of any file-backed style family: `<id>.preview.png` beside
 /// the resolved `<id>.<ext>` (widget html, effect json, styler json), capped
 /// and signature-checked like the clock path. APNG passes the same checks.
