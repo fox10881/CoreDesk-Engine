@@ -342,6 +342,38 @@ impl IWv2 {
             .ok()
         }
     }
+    /// Registers a script that runs ahead of every future document's own
+    /// scripts. The completion handler is null on purpose: the call is
+    /// fire-and-forget before a navigation we control, and the runtime
+    /// accepts a null handler (same as the SDK's C++ samples).
+    pub unsafe fn AddScriptToExecuteOnDocumentCreated(&self, script: &HSTRING) -> Result<()> {
+        unsafe {
+            (Interface::vtable(self).AddScriptToExecuteOnDocumentCreated)(
+                Interface::as_raw(self),
+                PCWSTR::from_raw(script.as_ptr()),
+                std::ptr::null_mut(),
+            )
+            .ok()
+        }
+    }
+    /// `CapturePreview` as PNG (imageFormat 0) into `stream` — a raw
+    /// IStream pointer the runtime writes; `handler` completes on the UI
+    /// thread with the overall status.
+    pub unsafe fn CapturePreview(
+        &self,
+        stream: CF,
+        handler: *const IWv2CapturePreviewCompleted,
+    ) -> Result<()> {
+        unsafe {
+            (Interface::vtable(self).CapturePreview)(
+                Interface::as_raw(self),
+                0, // COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
+                stream,
+                handler,
+            )
+            .ok()
+        }
+    }
     pub unsafe fn add_WebMessageReceived(
         &self,
         handler: *const IWv2WebMessageReceived,
@@ -432,10 +464,10 @@ pub struct IWv2_Vtbl {
     remove_PermissionRequested: usize,
     add_ProcessFailed: usize,
     remove_ProcessFailed: usize,
-    AddScriptToExecuteOnDocumentCreated: usize,
+    AddScriptToExecuteOnDocumentCreated: unsafe extern "system" fn(CF, PCWSTR, CF) -> HRESULT,
     RemoveScriptToExecuteOnDocumentCreated: usize,
     ExecuteScript: usize,
-    CapturePreview: usize,
+    CapturePreview: unsafe extern "system" fn(CF, i32, CF, *const IWv2CapturePreviewCompleted) -> HRESULT,
     Reload: usize,
     PostWebMessageAsJson: unsafe extern "system" fn(CF, PCWSTR) -> HRESULT,
     PostWebMessageAsString: usize,
@@ -594,6 +626,298 @@ pub struct IWv2WebMessageReceivedEventArgs_Vtbl {
 impl windows_core::RuntimeName for IWv2WebMessageReceivedEventArgs {}
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Memory IStream — the sink `CapturePreview` writes PNG bytes into. The
+// vtable is the flattened `ISequentialStream` + `IStream` layout (the wire
+// shape since COM exists); `matches` answers both IIDs with the same object,
+// which is the correct COM identity rule for a flattened implementation.
+// Only Read/Write/Seek/SetSize/Stat carry logic — the encoder never touches
+// the rest, which answers STG_E_INVALIDFUNCTION like any minimal stream.
+// ---------------------------------------------------------------------------
+
+const IID_ISEQUENTIAL_STREAM: windows_core::GUID =
+    windows_core::GUID::from_u128(0x0c733a30_2a1c_11ce_ade5_00aa0044773d);
+const STG_E_INVALIDFUNCTION_HR: HRESULT = HRESULT(-2147221247); // 0x80030001
+
+windows_core::imp::define_interface!(
+    IMemoryStream,
+    IMemoryStream_Vtbl,
+    0x0000000c_0000_0000_c000_000000000046 // IID_IStream
+);
+windows_core::imp::interface_hierarchy!(IMemoryStream, windows_core::IUnknown);
+#[repr(C)]
+pub struct IMemoryStream_Vtbl {
+    pub base__: IUnknown_Vtbl,
+    // ISequentialStream
+    pub Read: unsafe extern "system" fn(CF, *mut u8, u32, *mut u32) -> HRESULT,
+    pub Write: unsafe extern "system" fn(CF, *const u8, u32, *mut u32) -> HRESULT,
+    // IStream
+    pub Seek: unsafe extern "system" fn(CF, i64, u32, *mut u64) -> HRESULT,
+    pub SetSize: unsafe extern "system" fn(CF, u64) -> HRESULT,
+    pub CopyTo: unsafe extern "system" fn(CF, CF, u64, *mut u64, *mut u64) -> HRESULT,
+    pub Commit: unsafe extern "system" fn(CF, u32) -> HRESULT,
+    pub Revert: unsafe extern "system" fn(CF) -> HRESULT,
+    pub LockRegion: unsafe extern "system" fn(CF, u64, u64, u32) -> HRESULT,
+    pub UnlockRegion: unsafe extern "system" fn(CF, u64, u64, u32) -> HRESULT,
+    pub Stat: unsafe extern "system" fn(CF, *mut MemoryStatStg, u32) -> HRESULT,
+    pub Clone: unsafe extern "system" fn(CF, *mut CF) -> HRESULT,
+}
+/// STATSTG as a consumer reads it back — only `cb_size`/`stype` carry meaning
+/// for an anonymous memory stream; the rest stays zeroed.
+#[repr(C)]
+#[derive(Default)]
+pub struct MemoryStatStg {
+    pwcs_name: CF,
+    stype: u32,
+    cb_size: u64,
+    mtime: u64,
+    ctime: u64,
+    atime: u64,
+    grf_mode: u32,
+    grf_locks: u32,
+    clsid: windows_core::GUID,
+    grf_state_bits: u32,
+    reserved: u32,
+}
+pub trait IMemoryStream_Impl: windows_core::IUnknownImpl {
+    fn Read(&self, pv: *mut u8, cb: u32, read: *mut u32) -> Result<()>;
+    fn Write(&self, pv: *const u8, cb: u32, written: *mut u32) -> Result<()>;
+    fn Seek(&self, move_: i64, origin: u32, new_position: *mut u64) -> Result<()>;
+    fn SetSize(&self, size: u64) -> Result<()>;
+    fn Commit(&self, flags: u32) -> Result<()>;
+    fn Revert(&self) -> Result<()>;
+    fn Stat(&self, stat: *mut MemoryStatStg, flags: u32) -> Result<()>;
+}
+impl IMemoryStream_Vtbl {
+    pub const fn new<Identity: IMemoryStream_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Read<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            pv: *mut u8,
+            cb: u32,
+            read: *mut u32,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Read(this, pv, cb, read).into()
+            }
+        }
+        unsafe extern "system" fn Write<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            pv: *const u8,
+            cb: u32,
+            written: *mut u32,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Write(this, pv, cb, written).into()
+            }
+        }
+        unsafe extern "system" fn Seek<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            move_: i64,
+            origin: u32,
+            new_position: *mut u64,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Seek(this, move_, origin, new_position).into()
+            }
+        }
+        unsafe extern "system" fn SetSize<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            size: u64,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::SetSize(this, size).into()
+            }
+        }
+        unsafe extern "system" fn Commit<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            flags: u32,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Commit(this, flags).into()
+            }
+        }
+        unsafe extern "system" fn Revert<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Revert(this).into()
+            }
+        }
+        unsafe extern "system" fn Stat<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            this: CF,
+            stat: *mut MemoryStatStg,
+            flags: u32,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IMemoryStream_Impl::Stat(this, stat, flags).into()
+            }
+        }
+        unsafe extern "system" fn copyto_stub<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            _this: CF,
+            _stream: CF,
+            _cb: u64,
+            _read: *mut u64,
+            _written: *mut u64,
+        ) -> HRESULT {
+            let _ = core::marker::PhantomData::<Identity>;
+            STG_E_INVALIDFUNCTION_HR
+        }
+        unsafe extern "system" fn lock_stub<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            _this: CF,
+            _offset: u64,
+            _len: u64,
+            _type: u32,
+        ) -> HRESULT {
+            let _ = core::marker::PhantomData::<Identity>;
+            STG_E_INVALIDFUNCTION_HR
+        }
+        unsafe extern "system" fn clone_stub<Identity: IMemoryStream_Impl, const OFFSET: isize>(
+            _this: CF,
+            _out: *mut CF,
+        ) -> HRESULT {
+            let _ = core::marker::PhantomData::<Identity>;
+            STG_E_INVALIDFUNCTION_HR
+        }
+        Self {
+            base__: IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            Read: Read::<Identity, OFFSET>,
+            Write: Write::<Identity, OFFSET>,
+            Seek: Seek::<Identity, OFFSET>,
+            SetSize: SetSize::<Identity, OFFSET>,
+            CopyTo: copyto_stub::<Identity, OFFSET>,
+            Commit: Commit::<Identity, OFFSET>,
+            Revert: Revert::<Identity, OFFSET>,
+            LockRegion: lock_stub::<Identity, OFFSET>,
+            UnlockRegion: lock_stub::<Identity, OFFSET>,
+            Stat: Stat::<Identity, OFFSET>,
+            Clone: clone_stub::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IMemoryStream as Interface>::IID || iid == &IID_ISEQUENTIAL_STREAM
+    }
+}
+impl windows_core::RuntimeName for IMemoryStream {}
+
+/// Growable in-memory sink. The write position is a cursor like a file's:
+/// writes land at it and pull the length along, seeks move it. The shared
+/// buffer handle lets the completion path read the bytes back without
+/// touching the COM object again.
+#[implement(IMemoryStream)]
+struct MemoryStream {
+    buf: Rc<RefCell<Vec<u8>>>,
+    pos: Cell<u64>,
+}
+
+impl MemoryStream {
+    fn new() -> (Self, Rc<RefCell<Vec<u8>>>) {
+        let buf = Rc::new(RefCell::new(Vec::new()));
+        (
+            Self {
+                buf: buf.clone(),
+                pos: Cell::new(0),
+            },
+            buf,
+        )
+    }
+}
+
+impl IMemoryStream_Impl for MemoryStream_Impl {
+    fn Read(&self, pv: *mut u8, cb: u32, read: *mut u32) -> Result<()> {
+        let buf = self.buf.borrow();
+        let pos = self.pos.get().min(buf.len() as u64) as usize;
+        let avail = &buf[pos..];
+        let n = avail.len().min(cb as usize);
+        if !pv.is_null() && n > 0 {
+            unsafe { std::ptr::copy_nonoverlapping(avail.as_ptr(), pv, n) };
+        }
+        self.pos.set(pos as u64 + n as u64);
+        if !read.is_null() {
+            unsafe { *read = n as u32 };
+        }
+        Ok(())
+    }
+    fn Write(&self, pv: *const u8, cb: u32, written: *mut u32) -> Result<()> {
+        if pv.is_null() && cb > 0 {
+            return Err(windows_core::Error::from_hresult(HRESULT(-2147024809))); // E_INVALIDARG
+        }
+        let mut buf = self.buf.borrow_mut();
+        let pos = self.pos.get().min(usize::MAX as u64) as usize;
+        let end = pos.saturating_add(cb as usize);
+        if end > buf.len() {
+            buf.resize(end, 0);
+        }
+        if cb > 0 {
+            unsafe { std::ptr::copy_nonoverlapping(pv, buf[pos..end].as_mut_ptr(), cb as usize) };
+        }
+        self.pos.set(end as u64);
+        if !written.is_null() {
+            unsafe { *written = cb };
+        }
+        Ok(())
+    }
+    fn Seek(&self, move_: i64, origin: u32, new_position: *mut u64) -> Result<()> {
+        let len = self.buf.borrow().len() as i64;
+        let cur = self.pos.get() as i64;
+        let base = match origin {
+            0 => 0,        // STREAM_SEEK_SET
+            1 => cur,      // STREAM_SEEK_CUR
+            2 => len,      // STREAM_SEEK_END
+            _ => return Err(windows_core::Error::from_hresult(HRESULT(-2147024809))),
+        };
+        let next = base.saturating_add(move_);
+        if next < 0 {
+            return Err(windows_core::Error::from_hresult(STG_E_INVALIDFUNCTION_HR));
+        }
+        self.pos.set(next as u64);
+        if !new_position.is_null() {
+            unsafe { *new_position = next as u64 };
+        }
+        Ok(())
+    }
+    fn SetSize(&self, size: u64) -> Result<()> {
+        self.buf.borrow_mut().resize(size.min(usize::MAX as u64) as usize, 0);
+        if self.pos.get() > size {
+            self.pos.set(size);
+        }
+        Ok(())
+    }
+    fn Commit(&self, _flags: u32) -> Result<()> {
+        Ok(())
+    }
+    fn Revert(&self) -> Result<()> {
+        Ok(())
+    }
+    fn Stat(&self, stat: *mut MemoryStatStg, _flags: u32) -> Result<()> {
+        if stat.is_null() {
+            return Err(windows_core::Error::from_hresult(STG_E_INVALIDFUNCTION_HR));
+        }
+        let len = self.buf.borrow().len() as u64;
+        unsafe {
+            *stat = MemoryStatStg {
+                stype: 2, // STGTY_STREAM
+                cb_size: len,
+                ..Default::default()
+            }
+        };
+        Ok(())
+    }
+}
+
 // Handler interfaces (implemented by us through `implement`).
 // ---------------------------------------------------------------------------
 
@@ -642,6 +966,43 @@ impl IWv2CompControllerCompleted_Vtbl {
     }
 }
 impl windows_core::RuntimeName for IWv2CompControllerCompleted {}
+
+windows_core::imp::define_interface!(
+    IWv2CapturePreviewCompleted,
+    IWv2CapturePreviewCompleted_Vtbl,
+    0x697e05e9_3d8f_45fa_96f4_8ffe1ededaf5
+);
+windows_core::imp::interface_hierarchy!(IWv2CapturePreviewCompleted, windows_core::IUnknown);
+#[repr(C)]
+pub struct IWv2CapturePreviewCompleted_Vtbl {
+    pub base__: IUnknown_Vtbl,
+    pub Invoke: unsafe extern "system" fn(CF, HRESULT) -> HRESULT,
+}
+pub trait IWv2CapturePreviewCompleted_Impl: windows_core::IUnknownImpl {
+    fn Invoke(&self, errorcode: HRESULT) -> Result<()>;
+}
+impl IWv2CapturePreviewCompleted_Vtbl {
+    pub const fn new<Identity: IWv2CapturePreviewCompleted_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Invoke<Identity: IWv2CapturePreviewCompleted_Impl, const OFFSET: isize>(
+            this: CF,
+            errorcode: HRESULT,
+        ) -> HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IWv2CapturePreviewCompleted_Impl::Invoke(this, errorcode).into()
+            }
+        }
+        Self {
+            base__: IUnknown_Vtbl::new::<Identity, OFFSET>(),
+            Invoke: Invoke::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IWv2CapturePreviewCompleted as Interface>::IID
+    }
+}
+impl windows_core::RuntimeName for IWv2CapturePreviewCompleted {}
 
 windows_core::imp::define_interface!(
     IWv2CursorChanged,
@@ -994,6 +1355,18 @@ impl IWv2CursorChanged_Impl for CursorChanged_Impl {
     fn Invoke(&self, sender: Ref<IWv2CompositionController>, _args: Ref<IUnknown>) -> Result<()> {
         if let Ok(sender) = sender.ok() {
             (self.0.borrow_mut())(sender);
+        }
+        Ok(())
+    }
+}
+
+#[implement(IWv2CapturePreviewCompleted)]
+struct CapturePreviewCompleted(Cell<Option<Box<dyn FnOnce(Result<()>)>>>);
+
+impl IWv2CapturePreviewCompleted_Impl for CapturePreviewCompleted_Impl {
+    fn Invoke(&self, errorcode: HRESULT) -> Result<()> {
+        if let Some(handler) = self.0.take() {
+            handler(errorcode.ok());
         }
         Ok(())
     }
@@ -1720,6 +2093,37 @@ impl CompWebview {
 
     /// Loads a fresh HTML document in place — the widget hosts' design-swap
     /// path (the new page re-posts its ready handshake on load).
+    /// PNG snapshot of the current page bitmap. Asynchronous: the runtime
+    /// encodes off-thread and posts the completion back to this thread,
+    /// where `on_done` runs with the bytes. The memory stream stays alive
+    /// inside the completion closure until the runtime finishes writing —
+    /// CapturePreview uses the raw stream pointer without owning it.
+    pub fn capture_preview_png(
+        &self,
+        on_done: impl FnOnce(Result<Vec<u8>>) + 'static,
+    ) -> Result<()> {
+        let (stream_impl, buf) = MemoryStream::new();
+        let stream: IMemoryStream = stream_impl.into();
+        let raw = Interface::as_raw(&stream) as CF;
+        let done: IWv2CapturePreviewCompleted = CapturePreviewCompleted(Cell::new(Some(
+            Box::new(move |outcome| {
+                // The stream reference inside this closure dies here — after
+                // the runtime's final write, so the bytes are settled.
+                let _stream = stream;
+                on_done(outcome.map(|()| buf.borrow().clone()));
+            }),
+        )))
+        .into();
+        unsafe {
+            self.webview
+                .CapturePreview(raw, Interface::as_raw(&done) as *const IWv2CapturePreviewCompleted)?;
+        }
+        // The runtime addref'd the handler for the async window (same contract
+        // the creation handlers rely on); our local reference returns to the
+        // closure's one.
+        Ok(())
+    }
+
     pub fn navigate_to_string(&self, html: &str) -> Result<()> {
         // Mint the navigation token the gate consumes for this load;
         // bounded so leftovers can't accumulate into a bypass.
