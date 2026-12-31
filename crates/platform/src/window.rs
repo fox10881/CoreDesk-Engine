@@ -817,6 +817,52 @@ pub fn show_normal(hwnd: HWND) {
     }
 }
 
+/// `WS_MAXIMIZE` on the window's style — the jump menu's Maximize/Restore offer.
+pub fn is_maximized(hwnd: HWND) -> bool {
+    const GWL_STYLE_I: i32 = -16;
+    const WS_MAXIMIZE_BIT: isize = 0x0100_0000;
+    // SAFETY: plain FFI call.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE_I) & WS_MAXIMIZE_BIT != 0 }
+}
+
+/// Tracks a Win32 popup menu of `(id, label)` rows at `(x, y)` screen pixels and
+/// returns the chosen id (`0` = dismissed, `usize::MAX` id = separator row).
+/// `TPM_RETURNCMD` keeps the choice in-process: no menu message routing needed.
+pub fn track_popup_menu(owner: HWND, x: i32, y: i32, rows: &[(usize, String)]) -> usize {
+    const MF_STRING_FLAG: u32 = 0x0;
+    const MF_SEPARATOR_FLAG: u32 = 0x800;
+    const TPM_RETURNCMD_FLAG: u32 = 0x100;
+    const TPM_RIGHTBUTTON_FLAG: u32 = 0x2;
+    // SAFETY: standard menu plumbing; the wide strings outlive the appends and
+    // the menu is destroyed exactly once.
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.0.is_null() {
+            return 0;
+        }
+        for (id, label) in rows {
+            if *id == usize::MAX {
+                let _ = AppendMenuW(menu, MF_SEPARATOR_FLAG, 0, PCWSTR::null());
+                continue;
+            }
+            let wide = crate::wide::to_wide(label);
+            let _ = AppendMenuW(menu, MF_STRING_FLAG, *id, PCWSTR(wide.as_ptr()));
+        }
+        // The foreground grab is what lets the menu dismiss on outside click.
+        let _ = SetForegroundWindow(owner);
+        let cmd = TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD_FLAG | TPM_RIGHTBUTTON_FLAG,
+            x,
+            y,
+            owner,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        if cmd.0 < 0 { 0 } else { cmd.0 as usize }
+    }
+}
+
 /// Outer rectangle of any window in screen pixels.
 pub fn window_rect(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();

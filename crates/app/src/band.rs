@@ -139,6 +139,41 @@ fn drag_moves_without_swapping_neighbors_or_resurrecting_closed_buttons() {
     assert_eq!(order, [Pin(1), Pin(2), Pin(0)]);
 }
 
+/// Jump-menu command ids — small and private to the band's right-click path.
+const JL_OPEN: usize = 1;
+const JL_PIN: usize = 2;
+const JL_UNPIN: usize = 3;
+const JL_RESTORE: usize = 10;
+const JL_MINIMIZE: usize = 11;
+const JL_MAXIMIZE: usize = 12;
+const JL_CLOSE: usize = 13;
+
+/// `WM_SYSCOMMAND` verbs the menu forwards to the task window (winuser.h).
+const SC_RESTORE_CMD: usize = 0xF120;
+const SC_MINIMIZE_CMD: usize = 0xF020;
+const SC_MAXIMIZE_CMD: usize = 0xF030;
+const SC_CLOSE_CMD: usize = 0xF060;
+const WM_SYSCOMMAND_MSG: u32 = 0x0112;
+
+/// Drops the cached pin-store fingerprint through the band's shared core, so the
+/// next track tick rebuilds pins immediately instead of within the poll window.
+fn core_force_pin_rescan(core: &Rc<RefCell<Core>>) {
+    core.borrow_mut().pins_sig = None;
+}
+
+/// Deletes the pin-store `.lnk` whose shortcut target is `exe` — unpinning a
+/// running app without knowing which link file claims it.
+fn unpin_matching(exe: &Path) {
+    let exe = exe.to_string_lossy();
+    for link in taskbar_pin_links() {
+        let matches = coredesk_platform::shell::shortcut_target(&link)
+            .is_some_and(|target| target.eq_ignore_ascii_case(&exe));
+        if matches {
+            let _ = std::fs::remove_file(&link);
+        }
+    }
+}
+
 struct Pin {
     link: PathBuf,
     target: Option<String>,
@@ -534,17 +569,154 @@ impl BandHost {
                         Some(0)
                     }
                     msg::WM_RBUTTONUP => {
-                        // Right click: tray menus only in v1 — task-button jump
-                        // lists are M4 (they speak ITaskbarList, not this path).
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let hit = c.region_at(x, y);
-                        let tray = match hit {
-                            Some(Region::Tray(i)) => c.tray_icons.get(i).cloned(),
-                            _ => None,
+                        // Everything the menu needs, gathered before the borrow
+                        // drops: the menu itself is a blocking modal call.
+                        enum Jump {
+                            Tray(coredesk_platform::trayhost::TrayIcon),
+                            Task {
+                                hwnd: HWND,
+                                minimized: bool,
+                                maximized: bool,
+                                pinned: bool,
+                                exe: Option<PathBuf>,
+                            },
+                            Pin {
+                                link: PathBuf,
+                            },
+                            Nothing,
+                        }
+                        let jump = match hit {
+                            Some(Region::Tray(i)) => match c.tray_icons.get(i).cloned() {
+                                Some(icon) => Jump::Tray(icon),
+                                None => Jump::Nothing,
+                            },
+                            Some(Region::Task(i)) => match c.tasks.get(i) {
+                                Some(t) => {
+                                    let pinned = t.exe_path.as_ref().is_some_and(|exe| {
+                                        let exe = exe.to_string_lossy();
+                                        c.pins.iter().any(|p| {
+                                            p.target.as_ref().is_some_and(|target| {
+                                                target.eq_ignore_ascii_case(&exe)
+                                            })
+                                        })
+                                    });
+                                    Jump::Task {
+                                        hwnd: t.hwnd,
+                                        minimized: t.minimized,
+                                        maximized: coredesk_platform::window::is_maximized(t.hwnd),
+                                        pinned,
+                                        exe: t.exe_path.clone(),
+                                    }
+                                }
+                                None => Jump::Nothing,
+                            },
+                            Some(Region::Pin(i)) => match c.pins.get(i) {
+                                Some(p) => Jump::Pin {
+                                    link: p.link.clone(),
+                                },
+                                None => Jump::Nothing,
+                            },
+                            _ => Jump::Nothing,
                         };
                         drop(c);
-                        if let Some(icon) = tray {
-                            deliver_tray(&icon, true);
+                        match jump {
+                            Jump::Tray(icon) => deliver_tray(&icon, true),
+                            Jump::Pin { link } => {
+                                let cur = window::cursor_pos();
+                                let rows = [
+                                    (JL_OPEN, "Open".to_string()),
+                                    (usize::MAX, String::new()),
+                                    (JL_UNPIN, "Unpin from taskbar".to_string()),
+                                ];
+                                match window::track_popup_menu(hwnd, cur.x, cur.y, &rows) {
+                                    JL_OPEN => {
+                                        let _ = coredesk_platform::shell::shell_execute(
+                                            &link, None, None,
+                                        );
+                                    }
+                                    JL_UNPIN => {
+                                        let _ = std::fs::remove_file(&link);
+                                        core_force_pin_rescan(&core);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Jump::Task {
+                                hwnd: task,
+                                minimized,
+                                maximized,
+                                pinned,
+                                exe,
+                            } => {
+                                let cur = window::cursor_pos();
+                                let mut rows: Vec<(usize, String)> = Vec::new();
+                                if minimized {
+                                    rows.push((JL_RESTORE, "Restore".to_string()));
+                                } else {
+                                    rows.push((JL_MINIMIZE, "Minimize".to_string()));
+                                }
+                                if !maximized && !minimized {
+                                    rows.push((JL_MAXIMIZE, "Maximize".to_string()));
+                                }
+                                if pinned {
+                                    rows.push((JL_UNPIN, "Unpin from taskbar".to_string()));
+                                } else if exe.is_some() {
+                                    rows.push((JL_PIN, "Pin to taskbar".to_string()));
+                                }
+                                rows.push((usize::MAX, String::new()));
+                                rows.push((JL_CLOSE, "Close window".to_string()));
+                                match window::track_popup_menu(hwnd, cur.x, cur.y, &rows) {
+                                    JL_RESTORE => window::post_message(
+                                        task,
+                                        WM_SYSCOMMAND_MSG,
+                                        SC_RESTORE_CMD,
+                                        0,
+                                    ),
+                                    JL_MINIMIZE => window::post_message(
+                                        task,
+                                        WM_SYSCOMMAND_MSG,
+                                        SC_MINIMIZE_CMD,
+                                        0,
+                                    ),
+                                    JL_MAXIMIZE => window::post_message(
+                                        task,
+                                        WM_SYSCOMMAND_MSG,
+                                        SC_MAXIMIZE_CMD,
+                                        0,
+                                    ),
+                                    JL_CLOSE => window::post_message(
+                                        task,
+                                        WM_SYSCOMMAND_MSG,
+                                        SC_CLOSE_CMD,
+                                        0,
+                                    ),
+                                    JL_PIN => {
+                                        if let (Some(dir), Some(exe)) =
+                                            (taskbar_pins_dir(), exe.as_ref())
+                                        {
+                                            let name = exe
+                                                .file_stem()
+                                                .map(|n| n.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| "app".to_string());
+                                            let _ = coredesk_platform::shell::write_pin_link(
+                                                &dir.join(format!("{name}.lnk")),
+                                                exe,
+                                            );
+                                            core_force_pin_rescan(&core);
+                                        }
+                                    }
+                                    JL_UNPIN => {
+                                        if let Some(exe) = exe.as_ref() {
+                                            unpin_matching(exe);
+                                            core_force_pin_rescan(&core);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Jump::Nothing => {}
                         }
                         Some(0)
                     }

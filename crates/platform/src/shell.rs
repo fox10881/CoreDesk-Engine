@@ -1700,6 +1700,23 @@ pub fn resolved_shortcut_target(path: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// Writes a `.lnk` at exactly `link` pointing at `target` — the physical half of
+/// pinning: a shortcut in the pin store *is* the pin, and its file name is the
+/// display name. No arguments, no custom icon — the target's own image resolves
+/// through the same path every other link uses.
+pub fn write_pin_link(link: &Path, target: &Path) -> Result<()> {
+    let wtarget = path_wide(target);
+    let wlink = path_wide(link);
+    // SAFETY: standard IShellLinkW usage; both wide strings outlive the calls.
+    unsafe {
+        let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shell_link.SetPath(PCWSTR(wtarget.as_ptr())).ok()?;
+        let persist: IPersistFile = shell_link.cast()?;
+        persist.Save(PCWSTR(wlink.as_ptr()), true).ok()?;
+    }
+    Ok(())
+}
+
 /// The icon a `.lnk` displays, resolved the way Explorer resolves it: the shortcut's own
 /// `IconLocation` first — system links name their icon explicitly and namespace links
 /// (Control Panel & co.) are imageable no other way — then the environment-expanded
