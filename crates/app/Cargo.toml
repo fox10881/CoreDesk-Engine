@@ -12,7 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 windows-core = { workspace = true }
-windows = { workspace = true }
+windows = { workspace = true, features = ["UI_Notifications_Management", "ApplicationModel", "Foundation_Collections",
+    "Networking_Connectivity", "UI_ViewManagement", "Win32_System_SystemInformation", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 windows-future = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
@@ -28,6 +29,3 @@ tracing-subscriber = { workspace = true }
 [lints]
 workspace = true
 
-[dev-dependencies]
-windows = { workspace = true, features = ["UI_Notifications_Management", "ApplicationModel", "Foundation_Collections",
-    "Networking_Connectivity", "UI_ViewManagement", "Win32_System_SystemInformation", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }

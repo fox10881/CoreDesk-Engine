@@ -35,6 +35,7 @@ mod media;
 )]
 mod media_bindings;
 mod notice;
+mod panels;
 mod peek;
 mod peek_search;
 mod rename;

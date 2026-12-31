@@ -333,6 +333,15 @@ pub struct App {
     /// the host object is cheap and always `Some`; its window exists only while
     /// `settings.native_taskbar` is on and the taskbar zone is ours.
     band: Option<crate::band::BandHost>,
+    /// The shell panel currently open over the band (start / notifications /
+    /// quick settings) — our own replacement for Windows' flyouts. At most
+    /// one exists; a second band click either toggles it closed or swaps it.
+    shell_panel: Option<crate::panels::popup::Popup>,
+    shell_panel_class: WindowClass,
+    /// Start-menu pins for the shell panel (session-only for now — the
+    /// platform's own pin store format is undocumented).
+    shell_start_pins: Rc<RefCell<Vec<PathBuf>>>,
+    render_stack: Rc<RenderStack>,
     /// Probe ticks where a widget's WebView companion window was lost while
     /// the host showed; sustained loss means `revive_surface` can't re-pin
     /// it and the widget gets a soft restart (see `check_widget_surfaces`).
@@ -1415,6 +1424,8 @@ impl App {
         let effects_class = crate::effects_host::EffectsHost::register_class()?;
         let taskbar_widget_class = crate::taskbar_widget::TaskbarWidgetHost::register_class()?;
         let band_class = crate::band::BandHost::register_class()?;
+        let shell_panel_class =
+            WindowClass::register("CoreDeskEngine.PreviewPanel", ClassOptions::default())?;
 
         // CLI named pipe: requests land in `ipc_pending`, the control window is poked.
         let ipc_pending: PendingQueue = Arc::new(Mutex::new(VecDeque::new()));
@@ -1495,6 +1506,10 @@ impl App {
                 stack.clone(),
                 queue.clone(),
             )),
+            shell_panel: None,
+            shell_panel_class,
+            shell_start_pins: Rc::new(RefCell::new(Vec::new())),
+            render_stack: stack.clone(),
             perf: None,
             clock_surface_misses: 0,
             viz_surface_misses: 0,
@@ -2127,6 +2142,31 @@ impl App {
         self.reflow_pushed();
     }
 
+    /// Toggles the shell panel for a band click — our own start menu,
+    /// notification center, or quick settings, replacing Windows' flyouts
+    /// while the native band owns the strip. Same-kind click closes;
+    /// a different kind swaps. Mirrors the design lab's toggle semantics.
+    fn toggle_shell_panel(&mut self, kind: crate::band::PreviewPanel, bar: HWND) {
+        let old = self.shell_panel.take();
+        let toggle = old
+            .as_ref()
+            .is_some_and(|p| p.kind == kind && p.window.is_visible());
+        drop(old);
+        if toggle {
+            return;
+        }
+        let style = self.state.config.settings.taskbar_style.clone();
+        self.shell_panel = crate::panels::popup::Popup::open(
+            &self.shell_panel_class,
+            &self.render_stack,
+            bar,
+            kind,
+            self.shell_start_pins.clone(),
+            &style,
+        )
+        .ok();
+    }
+
     fn handle(&mut self, cmd: Command) {
         match cmd {
             Command::FenceBoundsChanged { fence, rect } => {
@@ -2460,6 +2500,7 @@ impl App {
                 window::post_quit(0);
             }
             Command::SettingsActivated => self.query_store_startup(),
+            Command::ToggleShellPanel { panel, bar } => self.toggle_shell_panel(panel, bar),
             Command::WindowGone(hwnd) => {
                 if self.settings.as_ref().is_some_and(|h| h.hwnd() == hwnd) {
                     self.settings = None;

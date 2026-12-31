@@ -34,7 +34,7 @@ use coredesk_render::{
 use windows_composition::{ContainerVisual, DesktopWindowTarget};
 use windows_core::Result;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewPanel {
     Start,
     Notifications,
@@ -53,9 +53,6 @@ const TIMER_TICK: usize = 1;
 const TIMER_TRACK: usize = 2;
 const TICK_MS: u32 = 1_000;
 const TRACK_MS: u32 = 500;
-
-const VK_LWIN: u8 = 0x5B;
-const VK_N: u8 = 0x4E;
 
 /// Fallback strip height in DIPs when the hidden taskbar's rect cannot be
 /// read (Explorer mid-restart) — the stock Windows 11 taskbar height.
@@ -418,14 +415,12 @@ impl BandHost {
                         }
                         c.tick();
                         if was.is_some() && was == hit {
-                            if c.preview
-                                && let Some(panel) = match hit {
-                                    Some(Region::Start) => Some(PreviewPanel::Start),
-                                    Some(Region::Clock) => Some(PreviewPanel::Notifications),
-                                    Some(Region::Status(_)) => Some(PreviewPanel::Controls),
-                                    _ => None,
-                                }
-                            {
+                            if let Some(panel) = match hit {
+                                Some(Region::Start) => Some(PreviewPanel::Start),
+                                Some(Region::Clock) => Some(PreviewPanel::Notifications),
+                                Some(Region::Status(_)) => Some(PreviewPanel::Controls),
+                                _ => None,
+                            } {
                                 c.events.preview_panel(hwnd, panel);
                                 return Some(0);
                             }
@@ -782,62 +777,13 @@ fn focus_task(hwnd: HWND, minimized: bool, title: &str) {
     tracing::info!(title, switched, claimed, "band: task focus requested");
 }
 
-/// Opens the native flyout for a band region. Both entries go around the
-/// input system entirely — Start through the immersive-shell launcher
-/// service, the clock through the notification center's own protocol —
-/// because injected keystrokes are filtered on hardened machines and after
-/// shell restarts (the 2026-12-26 blackout probe: every injection path
-/// dead, custom hotkeys fine, shell chords dead). Keystroke synthesis
-/// survives only as a last-resort fallback that fails silently and
-/// harmlessly.
+/// Focuses the task a band click resolved to. The shell flyouts that used
+/// to hang off Start/clock/status regions are replaced by our own panels —
+/// the band dispatches `preview_panel` for them before ever reaching here.
 fn activate(region: Option<Region>, hwnd: HWND, task: Option<(HWND, bool, String)>) {
+    let _ = hwnd;
     if let (Some(Region::Task(_)), Some((tw, minimized, title))) = (region, task) {
         focus_task(tw, minimized, &title);
-        return;
-    }
-    match region {
-        Some(Region::Start) => {
-            let hmon = monitors::monitor_from_window(hwnd).0 as isize;
-            match coredesk_platform::shell_launcher::toggle_start(hmon) {
-                Ok(coredesk_platform::shell_launcher::StartToggle::Opened) => {
-                    tracing::info!("band: start clicked — start opened via immersive launcher")
-                }
-                Ok(coredesk_platform::shell_launcher::StartToggle::Dismissed) => {
-                    tracing::info!("band: start clicked — start dismissed via immersive launcher")
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "band: immersive launcher failed — falling back to LWin injection");
-                    window::key_tap(VK_LWIN, &[]);
-                }
-            }
-        }
-        Some(Region::Clock) => {
-            match coredesk_platform::shell_launcher::toggle_notification_center() {
-                Ok(()) => tracing::info!(
-                    "band: clock clicked — notification center toggled via ms-actioncenter"
-                ),
-                Err(e) => {
-                    tracing::warn!(error = %e, "band: ms-actioncenter failed — falling back to Win+N injection");
-                    window::key_tap(VK_N, &[VK_LWIN]);
-                }
-            }
-        }
-        Some(Region::Status(kind)) => {
-            // Win+A is an injected chord — dead on hardened input pipelines.
-            // The documented jump is the element's settings page (design §3.6).
-            let page = match kind {
-                StatusKind::Volume => "sound",
-                StatusKind::Network => "network",
-                StatusKind::Battery => "batterysaver",
-            };
-            match coredesk_platform::status::open_settings_page(page) {
-                Ok(()) => {
-                    tracing::info!(page, "band: status cluster clicked — settings page opened")
-                }
-                Err(e) => tracing::warn!(error = %e, page, "band: status settings page failed"),
-            }
-        }
-        _ => {}
     }
 }
 

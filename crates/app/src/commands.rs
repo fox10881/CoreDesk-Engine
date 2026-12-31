@@ -322,6 +322,12 @@ pub enum Command {
     },
     /// A window was destroyed (unregister).
     WindowGone(HWND),
+    /// The native band's start/clock/status regions were clicked: toggle our
+    /// own shell panel for that region (replaces Windows' flyouts).
+    ToggleShellPanel {
+        panel: crate::band::PreviewPanel,
+        bar: HWND,
+    },
     /// The settings window became the active window (back from Windows' Startup page, say).
     SettingsActivated,
     /// A retired fence window (deleted / merged) finished fading out: destroy it now.
@@ -377,5 +383,9 @@ impl crate::band::BandEvents for CommandQueue {
 
     fn device_lost(&self) {
         self.push(Command::DeviceLost);
+    }
+
+    fn preview_panel(&self, bar: HWND, panel: crate::band::PreviewPanel) {
+        self.push(Command::ToggleShellPanel { panel, bar });
     }
 }
