@@ -78,6 +78,11 @@ function bridge() {
           fetch('/clock-image?dir=' + encodeURIComponent('Live Effects') + '&ext=json&id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
             receive({data:{type:'effectPreview', id:message.id, request:message.request, image}}));
         }
+        const shellDirs = {taskbarPreview:'Taskbar style', startMenuPreview:'Start Menu style', notifCenterPreview:'Notification Center style'};
+        if (shellDirs[message.type]) {
+          fetch('/clock-image?dir=' + encodeURIComponent(shellDirs[message.type]) + '&ext=json&id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
+            receive({data:{type:message.type, id:message.id, request:message.request, image}}));
+        }
         if (message.type === 'patchSettings') {
           state.settings = structuredClone(message.settings);
           state.locale = state.settings.language === 'system' ? 'en' : state.settings.language;
@@ -1044,7 +1049,7 @@ const server = http.createServer(async (request, response) => {
       response.setHeader('Content-Type', 'application/json');
       const id = url.searchParams.get('id') || '';
       const dir = url.searchParams.get('dir') || 'Clock Widget';
-      if (!id || /[\\/]/.test(id) || !['Clock Widget', 'Visualizer Widget', 'Live Effects'].includes(dir)) { response.end('null'); return; }
+      if (!id || /[\\/]/.test(id) || !['Clock Widget', 'Visualizer Widget', 'Live Effects', 'Taskbar style', 'Start Menu style', 'Notification Center style'].includes(dir)) { response.end('null'); return; }
       try {
         const bytes = await readFile(new URL('../styles/' + dir + '/' + encodeURIComponent(id) + '.preview.png', import.meta.url));
         response.end(JSON.stringify('data:image/png;base64,' + bytes.toString('base64')));
