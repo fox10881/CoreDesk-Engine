@@ -1,4 +1,5 @@
-use crate::{band::PreviewPanel, controls::Controls, feed, theme, theme_path};
+use super::{controls::Controls, feed, style_path, theme_json};
+use crate::band::PreviewPanel;
 use coredesk_core::{band_style, styles_fs};
 use coredesk_platform::{
     HWND, desktop, dwm, monitors, msg, shell,
@@ -24,7 +25,7 @@ struct View {
     feed: Option<feed::Feed>,
     rows: feed::Data,
     glass: ColorF,
-    center: Option<crate::center::Center>,
+    center: Option<super::center::Center>,
     panel_radius: f32,
     icons: HashMap<PathBuf, Option<Bitmap>>,
     loader: Option<feed::Icons>,
@@ -115,6 +116,7 @@ impl Popup {
         bar: HWND,
         kind: PreviewPanel,
         pins: Rc<RefCell<Vec<PathBuf>>>,
+        style: &str,
     ) -> Result<Self> {
         let start = kind == PreviewPanel::Start;
         let controls = kind == PreviewPanel::Controls;
@@ -141,12 +143,15 @@ impl Popup {
         } else {
             rect.right - w
         };
-        let path = theme_path(if start {
-            styles_fs::START_MENU_DIR
-        } else {
-            styles_fs::NOTIFICATION_CENTER_DIR
-        });
-        let json = theme(&path);
+        let path = style_path(
+            if start {
+                styles_fs::START_MENU_DIR
+            } else {
+                styles_fs::NOTIFICATION_CENTER_DIR
+            },
+            style,
+        );
+        let json = theme_json(&path);
         let constants = band_style::constant_map(
             &json["styleConstants"]
                 .as_array()
@@ -191,7 +196,7 @@ impl Popup {
             controls: controls.then(Controls::new),
             rows: Err("Loading…"),
             glass,
-            center: (kind == PreviewPanel::Notifications).then(crate::center::Center::default),
+            center: (kind == PreviewPanel::Notifications).then(super::center::Center::default),
             panel_radius: constants
                 .get("PanelRadius")
                 .and_then(|r| r.parse().ok())
@@ -327,9 +332,9 @@ impl Popup {
                                 width,
                             )?;
                             match result {
-                                crate::controls::Response::Close => close = true,
-                                crate::controls::Response::Ignore => return Some(0),
-                                crate::controls::Response::Paint => {}
+                                super::controls::Response::Close => close = true,
+                                super::controls::Response::Ignore => return Some(0),
+                                super::controls::Response::Paint => {}
                             }
                         }
                         _ if kind == PreviewPanel::Notifications => {
@@ -665,9 +670,9 @@ impl View {
             let mid = w / 2.;
             let glass_box = |r: Rect, radius: f32| -> Result<()> {
                 s.fill_rounded_rect(&RoundedRect::uniform(r, radius), &tint);
-                crate::outline(s, r, radius)
+                super::outline(s, r, radius)
             };
-            crate::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 35.)?;
+            super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 35.)?;
             let icon = TextFormat::new("Segoe Fluent Icons", 16.)?
                 .with_alignment(TextAlignment::Center)
                 .with_paragraph_alignment(coredesk_render::ParagraphAlignment::Center);
@@ -822,7 +827,7 @@ impl View {
                 let base = s.create_solid_brush(ColorF::new(g.r, g.g, g.b, 0.97))?;
                 s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &base);
                 s.fill_rounded_rect(&RoundedRect::uniform(menu, self.radius), &tint);
-                crate::outline(s, menu, self.radius)?;
+                super::outline(s, menu, self.radius)?;
                 s.draw_text(
                     if self.power_confirm.is_some() {
                         "Confirm       Cancel"

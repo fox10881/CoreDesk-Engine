@@ -183,13 +183,13 @@ impl Controls {
         let red = s.create_solid_brush(ColorF::new(0.757, 0.153, 0.176, 0.98))?;
         let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
         let rect = Rect::from_xywh;
-        crate::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
+        super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
         let button = |r: Rect, g: &str, on: bool| -> windows_core::Result<()> {
             s.fill_rounded_rect(
                 &RoundedRect::uniform(r, radius),
                 if on { &red } else { &dark },
             );
-            crate::outline(s, r, radius)?;
+            super::outline(s, r, radius)?;
             s.draw_text(g, &icon, &r, if on { &black } else { &ink });
             Ok(())
         };

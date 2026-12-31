@@ -5,40 +5,20 @@
 #[allow(dead_code)]
 #[path = "../src/band.rs"]
 mod band;
-#[path = "pbz/center.rs"]
-mod center;
-#[path = "pbz/controls.rs"]
-mod controls;
-#[path = "pbz/feed.rs"]
-mod feed;
 
 use coredesk_platform::{HWND, com::OleGuard, window};
 use coredesk_render::RenderStack;
 use std::rc::Rc;
 
-fn theme_path(category: &str) -> std::path::PathBuf {
-    const ID: &str = "Phantom Blade Zero";
-    coredesk_core::styles_fs::resolve_file(category, ID).unwrap_or_else(|| {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../styles")
-            .join(category)
-            .join(format!("{ID}.json"))
-    })
-}
-
-fn theme(path: &std::path::Path) -> serde_json::Value {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-#[path = "pbz/panels.rs"]
+#[allow(dead_code)]
+#[path = "../src/panels/mod.rs"]
 mod panels;
+
+const STYLE_ID: &str = "Phantom Blade Zero";
 
 struct Preview {
     pins: Rc<std::cell::RefCell<Vec<std::path::PathBuf>>>,
-    popup: std::cell::RefCell<Option<panels::Popup>>,
+    popup: std::cell::RefCell<Option<panels::popup::Popup>>,
     class: window::WindowClass,
     stack: Rc<RenderStack>,
 }
@@ -54,8 +34,15 @@ impl band::BandEvents for Preview {
             .is_some_and(|p| p.kind == kind && p.window.is_visible());
         drop(old);
         if !toggle {
-            *slot =
-                panels::Popup::open(&self.class, &self.stack, bar, kind, self.pins.clone()).ok();
+            *slot = panels::popup::Popup::open(
+                &self.class,
+                &self.stack,
+                bar,
+                kind,
+                self.pins.clone(),
+                STYLE_ID,
+            )
+            .ok();
         }
     }
 
@@ -88,8 +75,8 @@ fn main() -> windows_core::Result<()> {
         .join("CoreDeskEngine")
         .join("Styles");
     coredesk_core::styles_fs::set_user_styles_root(root);
-    let path = theme_path(coredesk_core::styles_fs::TASKBAR_DIR);
-    let style = coredesk_core::band_style::distill(&theme(&path));
+    let path = panels::style_path(coredesk_core::styles_fs::TASKBAR_DIR, STYLE_ID);
+    let style = coredesk_core::band_style::distill(&panels::theme_json(&path));
     let image = style
         .start_image
         .as_ref()
@@ -120,46 +107,5 @@ fn main() -> windows_core::Result<()> {
             std::process::exit(code);
         }
     }
-    Ok(())
-}
-
-/// Trims `text` with an ellipsis until it lays out inside `max_height` at `width`
-/// — the shell's own notification/caption rule, so no glyph is ever clipped
-/// mid-stroke by the card edge.
-pub(crate) fn ellipsize(
-    text: &str,
-    format: &coredesk_render::TextFormat,
-    width: f32,
-    max_height: f32,
-) -> String {
-    let mut out = text.to_string();
-    while out.len() > 3
-        && coredesk_render::TextLayout::new(&out, format, width, 1000.)
-            .is_ok_and(|l| l.metrics().height > max_height)
-    {
-        if out.ends_with('…') {
-            out.pop();
-        }
-        out.pop();
-        out.push('…');
-    }
-    out
-}
-
-fn outline(
-    s: &coredesk_render::DrawingSession<'_>,
-    r: coredesk_render::Rect,
-    radius: f32,
-) -> windows_core::Result<()> {
-    use coredesk_render::{ColorF, GradientStop, RoundedRect, Vector2};
-    let brush = s.create_linear_gradient(
-        Vector2::new(0., r.top),
-        Vector2::new(0., r.bottom),
-        &[
-            GradientStop::new(0., ColorF::new(0.757, 0.153, 0.176, 0.9)),
-            GradientStop::new(1., ColorF::new(0.31, 0.31, 0.33, 0.55)),
-        ],
-    )?;
-    s.draw_rounded_rect(&RoundedRect::uniform(r, radius), &brush, 0.8);
     Ok(())
 }

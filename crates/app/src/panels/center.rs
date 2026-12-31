@@ -1,5 +1,5 @@
 //! Independent read-only notification center and calendar.
-use crate::feed::Data;
+use super::feed::Data;
 use coredesk_render::{Clip, ColorF, DrawingSession, Rect, RoundedRect, TextAlignment, TextFormat};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows_core::Result;
@@ -135,7 +135,7 @@ impl Center {
         ] {
             let box_ = RoundedRect::uniform(bounds, panel_radius);
             s.fill_rounded_rect(&box_, &sheet);
-            crate::outline(s, bounds, panel_radius)?;
+            super::outline(s, bounds, panel_radius)?;
         }
         let items = data.as_deref().unwrap_or_default();
         s.fill_rounded_rect(
@@ -148,7 +148,7 @@ impl Center {
         let button = |x: f32, y: f32, width: f32, text: &str| -> Result<()> {
             let r = rect(x, y, width, 24.);
             s.fill_rounded_rect(&RoundedRect::uniform(r, 6.), &chip);
-            crate::outline(s, r, 6.)?;
+            super::outline(s, r, 6.)?;
             s.draw_text(text, &glyph, &r, &ink);
             Ok(())
         };
@@ -196,7 +196,7 @@ impl Center {
                 })?;
                 let detail_top = y + 44.;
                 let detail_h = (bounds.bottom - detail_top - 2.).max(0.);
-                let detail = crate::ellipsize(&item.detail, &body, w - 42., detail_h);
+                let detail = super::ellipsize(&item.detail, &body, w - 42., detail_h);
                 s.draw_text(
                     &detail,
                     &body,
@@ -311,7 +311,7 @@ impl Center {
                 &RoundedRect::uniform(r, 4.),
                 if today { &accent } else { &tile },
             );
-            crate::outline(s, r, 4.)?;
+            super::outline(s, r, 4.)?;
             s.draw_text(
                 &d.to_string(),
                 &day,
