@@ -244,6 +244,9 @@ struct Core {
     pins_sig: Option<u64>,
     /// Track-tick counter throttling the pin-store re-scan.
     pin_scan: u32,
+    /// The product's config directory in production — the pin-order file's
+    /// home. `None` in preview, where nothing persists.
+    config_dir: Option<PathBuf>,
     task_page: usize,
     button_order: Vec<ButtonId>,
     preview_regions: Vec<RECT>,
@@ -313,6 +316,7 @@ impl BandHost {
                 pins: Vec::new(),
                 pins_sig: None,
                 pin_scan: 0,
+                config_dir: None,
                 task_page: 0,
                 button_order: Vec::new(),
                 preview_regions: Vec::new(),
@@ -384,6 +388,7 @@ impl BandHost {
         {
             let mut c = self.core.borrow_mut();
             c.preview = config_dir.is_none();
+            c.config_dir = config_dir.as_ref().map(|(dir, _)| dir.clone());
             c.style = style;
             c.start_path = image_path;
             c.start_img = c
@@ -435,14 +440,14 @@ impl BandHost {
                     msg::WM_LBUTTONDOWN => {
                         let (x, y) = (msg::lo_i16(lparam) as f32, msg::hi_i16(lparam) as f32);
                         let region = c.region_at(x, y);
-                        if c.preview && matches!(region, Some(Region::Pin(_) | Region::Task(_))) {
+                        if matches!(region, Some(Region::Pin(_) | Region::Task(_))) {
                             window::set_capture(hwnd);
                         }
                         c.pressed = region;
                         c.tick();
                         Some(0)
                     }
-                    msg::WM_CAPTURECHANGED if c.preview => {
+                    msg::WM_CAPTURECHANGED => {
                         c.pressed = None;
                         c.tick();
                         Some(0)
@@ -470,6 +475,7 @@ impl BandHost {
                                 if let (Some(from), Some(to)) = (id(was), id(hit)) {
                                     c.button_order = entries.iter().map(|(id, _)| *id).collect();
                                     move_button(&mut c.button_order, from, to);
+                                    c.persist_pin_order();
                                 }
                             }
                         }
@@ -509,10 +515,9 @@ impl BandHost {
                                 Some(Region::Tray(i)) => c.tray_icons.get(i).cloned(),
                                 _ => None,
                             };
-                            let minimize = c.preview
-                                && task.as_ref().is_some_and(|(w, minimized, _)| {
-                                    !minimized && *w == window::foreground()
-                                });
+                            let minimize = task.as_ref().is_some_and(|(w, minimized, _)| {
+                                !minimized && *w == window::foreground()
+                            });
                             drop(c);
                             if minimize && let Some((w, _, _)) = task.as_ref() {
                                 window::minimize(*w);
@@ -1363,6 +1368,44 @@ impl Core {
         }
     }
 
+    /// The pin sequence the user dragged into place, as the store's file
+    /// names — indices would not survive a rebuild, names do. Windows in the
+    /// order are transient and simply drop out.
+    fn persist_pin_order(&self) {
+        let Some(dir) = self.config_dir.as_ref() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .button_order
+            .iter()
+            .filter_map(|id| match id {
+                ButtonId::Pin(i) => self.pins.get(*i),
+                _ => None,
+            })
+            .filter_map(|pin| {
+                pin.link
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .collect();
+        let Ok(json) = serde_json::to_string(&names) else {
+            return;
+        };
+        let _ = std::fs::write(dir.join("taskband-pin-order.json"), json);
+    }
+
+    /// The saved drag order, oldest first — file names that no longer exist
+    /// are harmless: ordering looks up each live link's position only.
+    fn saved_pin_order(&self) -> Vec<String> {
+        let Some(dir) = self.config_dir.as_ref() else {
+            return Vec::new();
+        };
+        std::fs::read_to_string(dir.join("taskband-pin-order.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
     /// One pin-store entry as a band pin: shortcut target (for merging with a
     /// running task) plus a decoded icon cached under the pin's key — decode
     /// failures keep the pin, falling back to the placeholder paint.
@@ -1403,12 +1446,23 @@ impl Core {
             return;
         }
         self.pins_sig = Some(sig);
-        let links = taskbar_pin_links();
+        let mut links = taskbar_pin_links();
+        let saved = self.saved_pin_order();
+        if !saved.is_empty() {
+            links.sort_by_key(|link| {
+                let name = link.file_name().map(|n| n.to_string_lossy().into_owned());
+                name.and_then(|n| saved.iter().position(|s| *s == n))
+                    .unwrap_or(usize::MAX)
+            });
+        }
         let pins: Vec<Pin> = links
             .into_iter()
             .map(|link| self.pin_from_link(link))
             .collect();
         self.pins = pins;
+        // Pin indices shifted: the runtime drag order no longer addresses the
+        // right slots — the rebuilt sequence already IS the persisted order.
+        self.button_order.clear();
     }
 
     /// The middle strip's feed: re-enumerate, keep the order stable (a task
@@ -1555,8 +1609,7 @@ impl Core {
             h.keeper_tick();
         }
         // Never rebind a pressed slot to a different window during a drag.
-        if self.preview
-            && matches!(self.pressed, Some(Region::Pin(_) | Region::Task(_)))
+        if matches!(self.pressed, Some(Region::Pin(_) | Region::Task(_)))
             && self
                 .window
                 .as_ref()
