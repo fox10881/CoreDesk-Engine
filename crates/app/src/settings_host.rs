@@ -252,8 +252,14 @@ impl SettingsHost {
                             None
                         }
                         msg::WM_DESTROY => {
-                            let mut s = state.borrow_mut();
-                            if let Some(c) = s.comp.take() {
+                            // Take the composition out in a statement-short
+                            // borrow, then close it AFTER the borrow drops:
+                            // the WebView teardown reenters this very proc
+                            // (focus/cursor messages inside NtUserDestroyWindow),
+                            // and a reentrant borrow() while the mutable borrow
+                            // is alive panics — the fe-glass close crash.
+                            let comp = state.borrow_mut().comp.take();
+                            if let Some(c) = comp {
                                 c.close();
                             }
                             queue.push(Command::WindowGone(hwnd));
@@ -415,11 +421,11 @@ impl SettingsHost {
     /// Closes the browser and destroys the window.
     #[allow(dead_code)]
     pub fn close(self) {
-        {
-            let mut s = self.state.borrow_mut();
-            if let Some(c) = s.comp.take() {
-                c.close();
-            }
+        // Same reentrancy rule as the WM_DESTROY arm: never run the WebView
+        // teardown while the state borrow is alive.
+        let comp = self.state.borrow_mut().comp.take();
+        if let Some(c) = comp {
+            c.close();
         }
         drop(self.window);
     }
