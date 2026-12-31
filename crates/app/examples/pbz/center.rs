@@ -126,6 +126,7 @@ impl Center {
         let title = TextFormat::new("Segoe UI Semibold", 14.)?;
         let normal = TextFormat::new("Segoe UI", 14.)?;
         let small = TextFormat::new("Segoe UI", 11.)?;
+        let body = TextFormat::new("Segoe UI", 12.)?;
         let day = TextFormat::new("Segoe UI", 14.)?.with_alignment(TextAlignment::Center);
         let centered = TextFormat::new("Segoe UI", 12.)?.with_alignment(TextAlignment::Center);
         for bounds in [
@@ -178,7 +179,7 @@ impl Center {
         }
         for (i, item) in items.iter().skip(first).take(cap).enumerate() {
             let y = 59. + 84. * i as f32;
-            let bounds = rect(8., y, w - 16., (top - 14. - y).min(80.));
+            let bounds = rect(8., y, w - 16., (top - 14. - y).min(82.));
             s.fill_rounded_rect(&RoundedRect::uniform(bounds, card_radius), &tile);
             clip.scoped(&bounds, || {
                 let source = rect(21., y + 8., w - 112., 16.);
@@ -193,8 +194,15 @@ impl Center {
                     s.draw_text(&item.title, &title, &headline, &ink);
                     Ok(())
                 })?;
-                let detail = crate::ellipsize(&item.detail, &normal, w - 42., 38.);
-                s.draw_text(&detail, &normal, &rect(21., y + 48., w - 42., 38.), &dim);
+                let detail_top = y + 44.;
+                let detail_h = (bounds.bottom - detail_top - 2.).max(0.);
+                let detail = crate::ellipsize(&item.detail, &body, w - 42., detail_h);
+                s.draw_text(
+                    &detail,
+                    &body,
+                    &rect(21., detail_top, w - 42., detail_h),
+                    &dim,
+                );
                 Ok(())
             })?;
         }
