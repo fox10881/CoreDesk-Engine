@@ -1898,22 +1898,15 @@ impl App {
                 }
             }
             Some("clockPreview") => {
-                if let (Some(id), Some(request), Some(host)) = (
-                    v["id"].as_str(),
-                    v["request"].as_u64(),
-                    self.settings.as_ref(),
-                ) {
-                    let mut settings = self.state.config.settings.clone();
-                    settings.clock_style = id.to_owned();
-                    let document =
-                        crate::widget_doc::build_clock_preview(id, &clock_style_json(&settings));
-                    host.post_json(
-                        &serde_json::json!({
-                            "type": "clockPreview", "id": id,
-                            "request": request, "document": document,
-                        })
-                        .to_string(),
-                    );
+                if let (Some(id), Some(request), Some(host)) =
+                    (v["id"].as_str(), v["request"].as_u64(), self.settings.as_ref())
+                {
+                    let image = crate::widget_doc::clock_thumbnail(id);
+                    host.post_json(&serde_json::json!({
+                        "type": "clockPreview", "id": id,
+                        "request": request, "image": image,
+                    }).to_string());
+
                 }
             }
             // The clock widget page is live: arm its design, then reveal.
@@ -3873,6 +3866,10 @@ impl App {
             let mut files = vec![path.clone()];
             if ext == "json" {
                 files.extend(sfs::referenced_assets(&path));
+            }
+            if category == sfs::CLOCK_WIDGET_DIR {
+                let thumbnail = path.with_extension("preview.png");
+                if thumbnail.is_file() { files.push(thumbnail); }
             }
             for file in files {
                 let Some(leaf) = file.file_name().and_then(|n| n.to_str()) else {

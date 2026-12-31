@@ -420,16 +420,22 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   [dir=rtl] .toggle:not([aria-disabled=true]):hover::after { right: 2px; }
   [dir=rtl] .toggle.on:not([aria-disabled=true]):active::after { transform: translateX(-17px); }
   #clockStyleSel { display:none; }
-  #clockPicker { color:var(--text); background:var(--sheet, var(--card)); border:1px solid var(--card-stroke); border-radius:16px; padding:20px; width:760px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
+  #clockPicker { color:var(--text); background:#161c28; border:1px solid var(--card-stroke); border-radius:22px; padding:24px; width:980px; max-width:calc(100vw - 32px); max-height:90vh; box-sizing:border-box; }
+  html.light #clockPicker { background:#f4f6fa; }
   #clockPicker::backdrop { background:#0009; }
-  .clock-picker-body { display:grid; grid-template-columns:minmax(150px, 1fr) minmax(220px, 2fr); gap:16px; margin:16px 0; }
-  #clockPickerChoices { overflow:auto; max-height:48vh; display:flex; flex-direction:column; gap:6px; }
-  #clockPickerChoices button { text-align:start; flex-shrink:0; white-space:normal; }
-  #clockPickerChoices button[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:-2px; }
-  #clockPreview { min-height:240px; height:40vh; max-height:360px; border-radius:12px; background:linear-gradient(135deg,#28344e,#102030); overflow:hidden; display:grid; place-items:center; }
-  #clockPreview iframe { border:0; width:100%; height:100%; pointer-events:none; }
-  #clockPicker .modal-actions { position:sticky; bottom:0; background:var(--sheet, var(--card)); padding-top:12px; }
-  @media(max-width:540px) { .clock-picker-body { grid-template-columns:1fr; } #clockPickerChoices { max-height:22vh; } #clockPreview { height:200px; min-height:180px; } }
+  .clock-picker-body { margin:20px 0; }
+  #clockPickerChoices { overflow:auto; max-height:62vh; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding:4px; }
+  #clockPickerChoices .clock-tile { position:relative; display:flex; flex-direction:column; height:auto; padding:0; min-width:0; overflow:hidden; border-radius:14px; border:1px solid var(--card-stroke); background:var(--subtle); color:var(--text); text-align:start; white-space:normal; }
+  .clock-tile-photo { display:grid; place-items:center; flex-shrink:0; width:100%; aspect-ratio:16/10; background:radial-gradient(ellipse at 50% 30%,#344255,#101823 85%); color:#c2d1df; }
+  .clock-tile-photo img { width:100%; height:100%; object-fit:contain; }
+  .clock-tile-name { padding:12px 14px; font-size:13px; line-height:1.4; overflow-wrap:anywhere; }
+  .clock-tile-mark { display:none; position:absolute; inset-block-start:10px; inset-inline-end:10px; width:24px; height:24px; border-radius:50%; background:var(--accent); color:#102030; place-items:center; font-weight:700; }
+  #clockPickerChoices .clock-tile[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:0; }
+  .clock-tile[aria-pressed="true"] .clock-tile-mark { display:grid; }
+  #clockPickerChoices .clock-tile:focus-visible { outline:3px solid var(--text); outline-offset:1px; }
+  #clockPicker .modal-actions { border-top:1px solid var(--card-stroke); padding-top:16px; }
+  @media(max-width:700px) { #clockPickerChoices { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media(max-width:400px) { #clockPicker { padding:14px; } #clockPickerChoices { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -779,7 +785,6 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   <div class="t" id="clockPickerTitle">桌面时钟小组件</div>
   <div class="clock-picker-body">
     <div id="clockPickerChoices" role="group" aria-labelledby="clockPickerTitle"></div>
-    <div id="clockPreview" aria-live="polite"></div>
   </div>
   <div class="modal-actions"><button type="button" id="clockPickerCancel">取消</button><button type="button" class="accent" id="clockPickerConfirm">确认</button></div>
 </dialog>
@@ -1195,31 +1200,34 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   }
 
   const clockPicker = document.getElementById('clockPicker');
-  const clockPreview = document.getElementById('clockPreview');
   const clockConfirm = document.getElementById('clockPickerConfirm');
   let clockCandidate = 'none', clockPreviewRequest = 0;
   function chooseClock(id) {
     clockCandidate = id;
-    const request = ++clockPreviewRequest;
-    clockPreview.replaceChildren();
     document.querySelectorAll('#clockPickerChoices button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.clock === id)));
-    clockConfirm.disabled = id !== 'none';
-    if (id === 'none') { clockPreview.textContent = t('无（关闭）'); return; }
-    clockPreview.textContent = t('正在读取…');
-    send({type:'clockPreview', id, request});
+    clockConfirm.disabled = false;
   }
   document.getElementById('clockPickerOpen').onclick = () => {
     const sel = document.getElementById('clockStyleSel');
     const choices = document.getElementById('clockPickerChoices');
     choices.replaceChildren(...Array.from(sel.options, option => {
       const button = document.createElement('button');
-      button.type = 'button'; button.dataset.clock = option.value;
-      button.textContent = option.textContent;
+      button.type = 'button'; button.dataset.clock = option.value; button.className = 'clock-tile';
+      const photo = document.createElement('span'); photo.className = 'clock-tile-photo';
+      photo.textContent = option.value === 'none' ? '—' : t('正在读取…');
+      const name = document.createElement('span'); name.className = 'clock-tile-name';
+      name.textContent = option.textContent;
+      const mark = document.createElement('span'); mark.className = 'clock-tile-mark';
+      mark.textContent = '✓'; mark.setAttribute('aria-hidden','true');
+      button.append(photo, name, mark);
       button.onclick = () => chooseClock(option.value);
       return button;
     }));
     clockPicker.showModal();
+    const request = ++clockPreviewRequest;
+    Array.from(sel.options).filter(o => o.value !== 'none').forEach(o =>
+      send({type:'clockPreview', id:o.value, request}));
     chooseClock(sel.value || 'none');
     const selected = Array.from(choices.children).find(b => b.dataset.clock === clockCandidate);
     selected?.focus();
@@ -1227,8 +1235,9 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
   };
   document.getElementById('clockPickerCancel').onclick = () => clockPicker.close();
   clockPicker.addEventListener('close', () => {
+    if (clockPicker.open) return;
     ++clockPreviewRequest;
-    clockPreview.replaceChildren();
+    document.getElementById('clockPickerChoices').replaceChildren();
     document.getElementById('clockPickerOpen').focus();
   });
   clockConfirm.onclick = () => {
@@ -1241,25 +1250,16 @@ html.light.glass { --card: #fbfbfbb3; --subtle: #00000010; }
     clockPicker.close();
   };
   function receiveClockPreview(m) {
-    if (!clockPicker.open || m.request !== clockPreviewRequest || m.id !== clockCandidate) return;
-    clockPreview.replaceChildren();
-    if (!m.document) { clockPreview.textContent = t('无法加载时钟预览'); return; }
-    const frame = document.createElement('iframe');
-    frame.setAttribute('sandbox', 'allow-scripts');
-    frame.setAttribute('referrerpolicy', 'no-referrer');
-    frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
-    let loaded = false;
-    frame.onload = () => {
-      loaded = true;
-      if (clockPicker.open && m.request === clockPreviewRequest) clockConfirm.disabled = false;
-    };
-    frame.srcdoc = m.document;
-    clockPreview.replaceChildren(frame);
-    clockConfirm.disabled = false;
-    setTimeout(() => {
-      if (clockPicker.open && m.request === clockPreviewRequest && !loaded && clockPreview.contains(frame))
-        clockPreview.textContent = t('تعذّر تحميل معاينة الساعة');
-    }, 4000);
+    if (!clockPicker.open || m.request !== clockPreviewRequest) return;
+    const tile = Array.from(document.querySelectorAll('#clockPickerChoices button')).find(b => b.dataset.clock === m.id);
+    if (!tile) return;
+    const photo = tile.querySelector('.clock-tile-photo');
+    if (!m.image || !m.image.startsWith('data:image/png;base64,')) { photo.textContent = t('无法加载时钟预览'); return; }
+    const image = document.createElement('img');
+    image.alt = ''; image.decoding = 'async';
+    image.onerror = () => { photo.textContent = t('无法加载时钟预览'); };
+    image.src = m.image;
+    photo.replaceChildren(image);
   }
 
   // 音频可视化: none + the shipped reactive-spectrum designs — same

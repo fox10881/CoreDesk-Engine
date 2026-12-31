@@ -111,20 +111,16 @@ pub(crate) fn widget_message_allowed(json: &str, allowed: &[&str]) -> bool {
     ok
 }
 
-// The settings gallery renders one sandboxed document at a time. Supply the
-// widget handshake locally so previews cannot invoke settings host commands.
-pub(crate) fn build_clock_preview(id: &str, style: &str) -> Option<String> {
-    let doc = build_widget_document(coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id)?;
-    let payload = style.replace('<', "\\u003c");
-    let shim = format!(
-        r#"<script>(()=>{{
-      const callbacks=[];
-      const preview={{addEventListener:(name,fn)=>{{if(name==='message')callbacks.push(fn);}},
-        postMessage:()=>{{}},removeEventListener:()=>{{}}}};
-      Object.defineProperty(window,'chrome',{{value:{{webview:preview}},configurable:false}});
-      addEventListener('DOMContentLoaded',()=>{{for(const fn of callbacks)fn({{data:{payload}}});}});
-    }})();</script>"#
-    );
-    // Put the shim before any user script, after the CSP injected into <head>.
-    Some(doc.replacen(WIDGET_CSP_META, &format!("{}{}", WIDGET_CSP_META, shim), 1))
+/// Static English photo beside the resolved widget document. A custom override
+/// must carry its own photo: never show a different factory design as its preview.
+/// No widget document or script is executed when browsing the settings gallery.
+pub(crate) fn clock_thumbnail(id: &str) -> Option<String> {
+    let path = coredesk_core::styles_fs::resolve_widget_file(
+        coredesk_core::styles_fs::CLOCK_WIDGET_DIR, id,
+    )?.with_extension("preview.png");
+    if std::fs::metadata(&path).ok()?.len() > 2 * 1024 * 1024 { return None; }
+    let bytes = std::fs::read(path).ok()?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return None; }
+    Some(format!("data:image/png;base64,{}", coredesk_core::base64::encode(&bytes)))
+
 }

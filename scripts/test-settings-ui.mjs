@@ -66,6 +66,10 @@ function bridge() {
       addEventListener(_type, handler) { receive = handler; },
       postMessage(message) {
         window.testMessages.push(structuredClone(message));
+        if (message.type === 'clockPreview') {
+          fetch('/clock-image?id=' + encodeURIComponent(message.id)).then(r => r.json()).then(image =>
+            receive({data:{type:'clockPreview', id:message.id, request:message.request, image}}));
+        }
         if (message.type === 'patchSettings') {
           state.settings = structuredClone(message.settings);
           state.locale = state.settings.language === 'system' ? 'en' : state.settings.language;
@@ -1028,6 +1032,16 @@ const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (url.pathname === '/clock-image') {
+      response.setHeader('Content-Type', 'application/json');
+      const id = url.searchParams.get('id') || '';
+      if (!id || /[\\/]/.test(id)) { response.end('null'); return; }
+      try {
+        const bytes = await readFile(new URL('../styles/Clock Widget/' + encodeURIComponent(id) + '.preview.png', import.meta.url));
+        response.end(JSON.stringify('data:image/png;base64,' + bytes.toString('base64')));
+      } catch { response.end('null'); }
+      return;
+    }
     if (url.pathname === '/i18n.js') {
       response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
       response.end(await readFile(new URL('../ui/i18n.js', import.meta.url), 'utf8'));
