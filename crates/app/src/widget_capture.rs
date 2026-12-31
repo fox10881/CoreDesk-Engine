@@ -115,6 +115,9 @@ struct Job {
 
 pub struct WidgetCaptureSweep {
     pending: VecDeque<String>,
+    /// Ids already attempted this run, success or failure — a broken design
+    /// must not rejoin the sweep on every housekeeping scan forever.
+    attempted: std::collections::HashSet<String>,
     session: Option<Session>,
     job: Option<Job>,
     /// Set by the page shim's `widgetCaptureReady` post; cleared per job.
@@ -135,6 +138,7 @@ impl WidgetCaptureSweep {
     pub fn new() -> Self {
         Self {
             pending: VecDeque::new(),
+            attempted: std::collections::HashSet::new(),
             session: None,
             job: None,
             ready: Rc::new(Cell::new(false)),
@@ -144,7 +148,8 @@ impl WidgetCaptureSweep {
 
     /// Queue a design for capture unless it already sits in the pipeline.
     pub fn enqueue(&mut self, id: &str) {
-        if self.job.as_ref().is_some_and(|j| j.id == id)
+        if self.attempted.contains(id)
+            || self.job.as_ref().is_some_and(|j| j.id == id)
             || self.pending.iter().any(|p| p == id)
         {
             return;
@@ -291,6 +296,7 @@ impl WidgetCaptureSweep {
             return false;
         }
         tracing::info!(id, "widget capture: rendering design for preview");
+        self.attempted.insert(id.clone());
         self.job = Some(Job {
             id,
             started: Instant::now(),
