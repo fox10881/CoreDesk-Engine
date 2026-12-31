@@ -3,8 +3,17 @@
 use std::env::VarError;
 use std::ffi::OsString;
 
+/// The `shell2` flavor is the shell-replacement edition: its own name, config directory,
+/// startup entry, mutexes and pipes — everything below derives from these two constants,
+/// so the editions never share state even when both run on one machine.
+#[cfg(feature = "shell2")]
+pub const NAME: &str = "CoreDesk Engine 2.0";
+#[cfg(not(feature = "shell2"))]
 pub const NAME: &str = "CoreDesk Engine";
 /// Internal identifier (directories, pipes, mutexes) — the display name is `NAME`.
+#[cfg(feature = "shell2")]
+pub const ID: &str = "CoreDeskEngine2";
+#[cfg(not(feature = "shell2"))]
 pub const ID: &str = "CoreDeskEngine";
 /// Microsoft Store product id (Partner Center, packaging/msix/identity.json).
 pub const STORE_PRODUCT_ID: &str = "9MV6WG3XNWSX";
@@ -63,12 +72,12 @@ mod tests {
     fn instance_names_use_the_normalized_suffix() {
         assert_eq!(
             instance_mutex_name(None),
-            r"Local\CoreDeskEngine.SingleInstance"
+            format!(r"Local\{ID}.SingleInstance")
         );
         assert_eq!(instance_mutex_name(None), instance_mutex_name(Some("  ")));
         assert_eq!(
             instance_mutex_name(Some(" test ")),
-            r"Local\CoreDeskEngine.SingleInstance.test"
+            format!(r"Local\{ID}.SingleInstance.test")
         );
         assert_ne!(instance_mutex_name(None), instance_mutex_name(Some("x")));
     }
@@ -78,12 +87,12 @@ mod tests {
         let sid = "S-1-5-21-1-2-3-1001";
         assert_eq!(
             ipc_pipe_name(sid, None),
-            r"\\.\pipe\CoreDeskEngine.S-1-5-21-1-2-3-1001"
+            format!(r"\\.\pipe\{ID}.S-1-5-21-1-2-3-1001")
         );
         assert_eq!(ipc_pipe_name(sid, Some(" ")), ipc_pipe_name(sid, None));
         assert_eq!(
             ipc_pipe_name(sid, Some(" test ")),
-            r"\\.\pipe\CoreDeskEngine.S-1-5-21-1-2-3-1001.test"
+            format!(r"\\.\pipe\{ID}.S-1-5-21-1-2-3-1001.test")
         );
         assert_ne!(
             ipc_pipe_name(sid, None),

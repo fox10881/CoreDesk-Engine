@@ -14,6 +14,13 @@ schemars = { workspace = true, optional = true }
 
 [features]
 schema = ["dep:schemars"]
+## Product flavor: the shell-replacement edition (`CoreDesk Engine 2.0`). Flips the
+## brand identity in `brand.rs` — config directory, startup entry, mutexes and pipes all
+## derive from it, so a `shell2` build installs and runs side-by-side with the classic
+## edition without sharing a byte of state. Feature unification keeps one workspace build
+## coherent: enable it once and every crate in that build — watchdog included — sees the
+## same identity.
+shell2 = []
 
 [lints]
 workspace = true

@@ -26,6 +26,13 @@ windows-composition = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+[features]
+## The shell-replacement edition — see `coredesk-core`'s `shell2`. Building the workspace
+## with `--features coredesk-app/shell2` (or building this crate with `--features shell2`)
+## produces the `CoreDesk Engine 2.0` flavor; unification carries the identity to every
+## crate in that build.
+shell2 = ["coredesk-core/shell2"]
+
 [lints]
 workspace = true
 

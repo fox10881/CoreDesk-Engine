@@ -138,11 +138,12 @@ pub struct Settings {
     /// full-screen video often flip those modes only temporarily.
     #[serde(default = "default_true")]
     pub per_resolution_layouts: bool,
-    /// Experimental: replace the Windows taskbar with CoreDesk's own rendered band —
-    /// Explorer keeps running (tray services, pinning, shell state) but its taskbar
-    /// windows stay hidden while the band draws the themed surface itself.
+    /// Replace the Windows taskbar with CoreDesk's own rendered band — Explorer keeps
+    /// running (tray services, pinning, shell state) but its taskbar windows stay hidden
+    /// while the band draws the themed surface itself. The shell-replacement edition
+    /// (`shell2` flavor) ships with this on: the band *is* the product there.
     /// Docs: `docs/NATIVE_TASKBAR.md`.
-    #[serde(default)]
+    #[serde(default = "default_native_taskbar")]
     pub native_taskbar: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
     #[serde(default)]
@@ -1020,7 +1021,7 @@ impl Default for Settings {
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
             per_resolution_layouts: true,
-            native_taskbar: false,
+            native_taskbar: default_native_taskbar(),
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
             zorder: ZOrderSetting::InsertAboveHost,
@@ -3053,6 +3054,10 @@ fn fe_light_rgba_default() -> String {
 
 fn fe_dark_rgba_default() -> String {
     "#78000000".to_string()
+}
+
+fn default_native_taskbar() -> bool {
+    cfg!(feature = "shell2")
 }
 
 fn default_true() -> bool {
