@@ -195,6 +195,30 @@ impl Model {
             .cloned()
             .collect()
     }
+
+    /// Drops icons whose owner window is gone. Crashed and killed apps never
+    /// send `NIM_DELETE`, and without the sweep their ghosts crowd the strip
+    /// forever — the classic zombie-tray-icon problem. The real shell sweeps
+    /// on mouseover; the snapshot cadence is this host's equivalent, and the
+    /// fidelity argument cuts the same way: an app that recreates its callback
+    /// window loses the icon in stock Windows too unless it re-adds. Owners of
+    /// zero are kept untouched — never sweep what is not understood.
+    fn sweep_dead(&mut self) -> usize {
+        let dead: Vec<TrayKey> = self
+            .icons
+            .values()
+            .filter(|icon| icon.owner_hwnd != 0 && !owner_window_alive(icon.owner_hwnd))
+            .map(|icon| icon.key.clone())
+            .collect();
+        for key in &dead {
+            if let Some(icon) = self.icons.remove(key) {
+                tracing::info!(uid = icon.uid, tip = %icon.tip, "trayhost: dead owner swept");
+            }
+            self.order.retain(|k| k != key);
+            self.pending_versions.remove(key);
+        }
+        dead.len()
+    }
 }
 
 struct Inner {
@@ -416,6 +440,7 @@ impl TrayHost {
     }
 
     pub fn snapshot(&self) -> Vec<TrayIcon> {
+        self.inner.borrow_mut().model.sweep_dead();
         self.inner.borrow().model.snapshot()
     }
 
@@ -667,6 +692,46 @@ mod tests {
         let snap = m.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].tip, "two");
+    }
+
+    #[test]
+    fn sweep_drops_dead_owners_and_keeps_the_unowned() {
+        use crate::tray_wire::notify::{DataTier, Nim, NotifyIconData, NotifyIconRequest};
+        let mut m = Model::default();
+        let data = |hwnd: u32, uid: u32, tip: &str| NotifyIconData {
+            cb_size: 0,
+            hwnd,
+            uid,
+            flags: nif::ICON | nif::TIP | nif::MESSAGE,
+            callback_message: 0x8000,
+            icon: 0x42,
+            tip: tip.to_string(),
+            state: 0,
+            state_mask: 0,
+            info: String::new(),
+            timeout_or_version: 0,
+            info_title: String::new(),
+            info_flags: 0,
+            guid: crate::tray_wire::WireGuid::default(),
+            balloon_icon: 0,
+            tier: DataTier::Full,
+        };
+        let req = |message: Nim, hwnd: u32, uid: u32, tip: &str| NotifyIconRequest {
+            message,
+            data: data(hwnd, uid, tip),
+            trailing_len: 0,
+            trailing_word: None,
+        };
+        // 0xF0000000 is no live window on any machine — the dead-owner case —
+        // while a zero owner is the pattern nothing is assumed about.
+        m.apply(&req(Nim::Add, 0xF000_0000, 7, "ghost"), Some(true), true);
+        m.apply(&req(Nim::Add, 0, 8, "unowned"), Some(true), true);
+        assert_eq!(m.snapshot().len(), 2);
+        let swept = m.sweep_dead();
+        assert_eq!(swept, 1);
+        let snap = m.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].tip, "unowned");
     }
 
     #[test]
