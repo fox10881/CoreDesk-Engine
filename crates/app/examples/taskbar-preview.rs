@@ -109,7 +109,11 @@ fn main() -> windows_core::Result<()> {
         .collect();
     host.preview(style, image, links)?;
     if host.is_open() {
-        window::quit_after(120_000);
+        let ttl = std::env::var("COREDESK_PREVIEW_TTL_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120_000);
+        window::quit_after(ttl);
         let code = window::run_message_loop();
         host.close();
         if code != 0 {
