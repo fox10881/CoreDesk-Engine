@@ -94,6 +94,7 @@ pub mod frameclock;
 pub mod frameless;
 pub mod hash;
 pub mod hotkey;
+pub mod hotspot;
 pub mod http;
 pub mod layered;
 pub mod live_wallpaper;

@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 coredesk-core = { path = "../core" }
 windows-core = { workspace = true }
-windows = { workspace = true, features = ["Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Foundation", "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Foundation_Collections"] }
+windows = { workspace = true, features = ["Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis", "Win32_Foundation", "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Foundation_Collections", "Networking_Connectivity", "Networking_NetworkOperators"] }
 windows-numerics = { workspace = true }
 # IAsyncOperation for the Microsoft Store rating dialog (store.rs).
 windows-future = "0.100"
