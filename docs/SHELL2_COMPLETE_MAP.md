@@ -252,6 +252,74 @@ the user is asked cleanly next time. Join success is polled through the scan lis
 
 ---
 
+
+### 6.8 Beyond the blocked list — mechanisms smooth proves out that we never attempted
+
+These were not on our parity gap list at all. Each is validated by a working
+GPL implementation; the facts are extracted here, the code is not copied.
+
+#### Media controls (SMTC) — fully documented WinRT, no reverse engineering
+
+`Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager` — the
+same API Windows' own quick-settings media widget uses. Operational facts that
+only a working implementation teaches:
+
+- **Manager acquisition must retry.** `RequestAsync()` fails while players come
+  and go; smooth retries with backoff at 0/1/2/5/15/60/300 seconds. Without the
+  retry there is simply no media integration until restart.
+- **Events arrive in bursts on threads still busy with the session.** The first
+  notification fires while Windows' own thread is mid-update; querying the
+  session immediately races it. Settle ~40 ms, coalescing the burst into one
+  news flag set (sessions/players/song) before reading.
+- **Answers can hang forever.** Every `IAsyncOperation` read is wrapped with a
+  3-second timeout + `Cancel()` — a hung player must not hang the shell thread.
+- **Check `IsXEnabled` before every press.** Transport controls enable/disable
+  dynamically per track; prefer explicit `TryPlayAsync`/`TryPauseAsync` by
+  current state, fall back to `TryTogglePlayPauseAsync` when only the toggle is
+  offered.
+- **Position is extrapolated, not polled:** `position + elapsed_since_read`
+  when playing, clamped to duration. Track equality treats positions within
+  1.5 s as equal — otherwise the widget repaints every second for nothing.
+- **Cover art** streams in chunks (some players never report a size), capped
+  at 20 MB, decoded at 400 px.
+- **Quiet players** (browsers holding idle tabs) are followed only when nothing
+  louder plays — a configurable app list.
+
+#### Virtual desktops — registry truth + shortcut synthesis
+
+Windows writes the desktop list for all comers at
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`:
+`VirtualDesktopIDs` (REG_BINARY, concatenated 16-byte GUIDs in order) and the
+current one in `CurrentVirtualDesktop` when present; names live parallel under
+`Desktops\{guid}\Name`. Changes are watchable with `RegNotifyChangeKeyValue`
+on a worker thread — no undocumented COM interfaces (`IVirtualDesktopManager`
+is deliberately avoided). **Switching** has no public API at all: smooth
+synthesizes the shortcuts (`Win+Ctrl+Left/Right`, `Win+Ctrl+D` new,
+`Win+Ctrl+F4` close) through `SendInput`. Reading is truth; writing is the
+same keystrokes the user would press.
+
+#### Taskbar badges — the notification database already knows
+
+Store apps never talk to the taskbar about their badges: Windows keeps badge
+updates as notification records in the same `wpndatabase.db` SQLite database
+the notification center reads. Query: `Notification` joined to
+`NotificationHandler`, `WHERE n.Type='badge'` and not expired, ordered by
+arrival — the last payload per app wins, including the empty one that clears
+the number. Our earlier "badges: [no-api]" verdict was wrong — the data path
+exists wherever the notification database does. Progress bars on taskbar
+buttons remain genuinely API-less.
+
+#### Mobile hotspot — documented, one-shot
+
+`Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager`:
+`CreateFromConnectionProfile(NetworkInformation.GetInternetConnectionProfile())`,
+`TetheringOperationalState` (treat `InTransition` as on), `StartTetheringAsync`/
+`StopTetheringAsync` returning a status enum. `None` means no shareable
+connection — the tile hides rather than greys. Settings page:
+`ms-settings:network-mobilehotspot`.
+
+---
+
 ## 7. Architecture notes for the reimplementation
 
 How smooth is shaped vs how CoreDesk is shaped — the adaptation must bridge this:
@@ -292,7 +360,7 @@ Priorities when live verification resumes:
 
 ### Blocked structurally
 
-- Badges/progress: `[no-api]`
+- Badges: readable from the notification database (section 6.8) — progress bars: still `[no-api]`
 - Flash detection: fragile/undocumented
 - Quick-settings triggered as Windows' own flyout: injection-free path unknown — moot, ours replaces it
 
