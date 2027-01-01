@@ -1,5 +1,5 @@
 //! Preview-only system controls. Reading the panel never writes to an endpoint.
-use coredesk_platform::{HWND, msg, power, status, window, wlan};
+use coredesk_platform::{HWND, audio_out, msg, power, status, window, wlan};
 use coredesk_render::{ColorF, DrawingSession, Rect, RoundedRect, TextFormat};
 use windows::Win32::{
     Media::Audio::{
@@ -42,6 +42,7 @@ enum Page {
     Main,
     WiFi,
     Power,
+    Audio,
 }
 
 pub struct Controls {
@@ -66,6 +67,11 @@ pub struct Controls {
     /// Night light state as last read — `None` when the record is missing
     /// or in a shape the platform refuses to touch.
     night_light: Option<bool>,
+    /// Output devices as last enumerated — refreshed while the audio page
+    /// is open, so a headset plugged in mid-session appears on its own.
+    outputs: Vec<audio_out::Output>,
+    /// The machine's current default endpoint id — painted, never assumed.
+    default_out: Option<String>,
 }
 
 fn level_at(x: f32, w: f32) -> u8 {
@@ -108,6 +114,8 @@ impl Controls {
             power_mode: None,
             power_ac: power::on_ac_power(),
             night_light: coredesk_platform::nightlight::is_on(),
+            outputs: audio_out::outputs(),
+            default_out: audio_out::default_output(),
         }
     }
     pub fn refresh(&mut self) -> bool {
@@ -124,7 +132,24 @@ impl Controls {
         if self.page == Page::WiFi {
             dirty |= self.refresh_networks();
         }
+        if self.page == Page::Audio {
+            dirty |= self.refresh_outputs();
+        }
         dirty
+    }
+
+    /// Re-enumerates output devices and the machine's default — cheap
+    /// enough at the panel's 1 Hz tick while the page is open, and the
+    /// only honest answer when hardware comes and goes.
+    fn refresh_outputs(&mut self) -> bool {
+        let outs = audio_out::outputs();
+        let default = audio_out::default_output();
+        if outs == self.outputs && default == self.default_out {
+            return false;
+        }
+        self.outputs = outs;
+        self.default_out = default;
+        true
     }
 
     /// Reads the driver's newest scan results; every sixth tick also asks
@@ -192,6 +217,12 @@ impl Controls {
             }
             return Some(self.handle_power(m, x, y));
         }
+        if self.page == Page::Audio {
+            if m != msg::WM_LBUTTONUP {
+                return None;
+            }
+            return Some(self.handle_audio(x, y));
+        }
         Some(match m {
             msg::WM_KEYDOWN if matches!(wp, 37..=40) => {
                 let level = self.state.audio?.0;
@@ -226,6 +257,14 @@ impl Controls {
 
             msg::WM_LBUTTONUP if x < 50. && (234. ..274.).contains(&y) => self.change(None),
             msg::WM_LBUTTONUP => {
+                // The chevron beside the volume slider opens our own output
+                // picker — the settings jump below stays as the degradation
+                // when there is no audio hardware to pick between.
+                if x >= w - 56. && (234. ..274.).contains(&y) && self.state.audio.is_some() {
+                    self.refresh_outputs();
+                    self.page = Page::Audio;
+                    return Some(Response::Paint);
+                }
                 if let Some(i) = (0..6).find(|i| {
                     let r = tile(*i);
                     x >= r.left && x < r.right && y >= r.top && y < r.bottom + 27.
@@ -364,6 +403,35 @@ impl Controls {
         Response::Paint
     }
 
+    /// Row geometry of the audio page — same rhythm as the networks rows.
+    fn audio_row(i: usize) -> Rect {
+        Rect::from_xywh(12., 56. + 44. * i as f32, 336., 40.)
+    }
+
+    /// Input on the audio page: back chevron returns, a row makes its
+    /// device the machine's default. The painted state follows what the
+    /// machine reports afterwards, not what was clicked.
+    fn handle_audio(&mut self, x: f32, y: f32) -> Response {
+        if x < 52. && y < 52. {
+            self.page = Page::Main;
+            return Response::Paint;
+        }
+        let row = (0..self.outputs.len().min(6)).find(|i| {
+            let r = Self::audio_row(*i);
+            x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        });
+        let Some(i) = row else {
+            return Response::Ignore;
+        };
+        let Some(device) = self.outputs.get(i) else {
+            return Response::Ignore;
+        };
+        if audio_out::set_default(&device.id) {
+            self.default_out = audio_out::default_output();
+        }
+        Response::Paint
+    }
+
     pub fn paint(
         &self,
         s: &DrawingSession<'_>,
@@ -385,6 +453,9 @@ impl Controls {
         }
         if self.page == Page::Power {
             return self.paint_power(s, w, h, radius);
+        }
+        if self.page == Page::Audio {
+            return self.paint_audio(s, w, h, radius);
         }
         let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
         let black = s.create_solid_brush(ColorF::new(0., 0., 0., 1.))?;
@@ -691,6 +762,85 @@ impl Controls {
                     &icon,
                     &rect(r.right - 36., r.top, 32., 40.),
                     &dim,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The audio output page: header with a back chevron, then the machine's
+    /// render endpoints — the live one accent-filled and checkmarked, a row
+    /// click away from becoming it.
+    fn paint_audio(
+        &self,
+        s: &DrawingSession<'_>,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) -> windows_core::Result<()> {
+        use coredesk_render::{ParagraphAlignment, TextAlignment};
+        let centered = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Center)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let left = |font: &str, size| {
+            TextFormat::new(font, size).map(|f| {
+                f.with_alignment(TextAlignment::Leading)
+                    .with_paragraph_alignment(ParagraphAlignment::Center)
+            })
+        };
+        let icon = centered("Segoe Fluent Icons", 16.)?;
+        let title = left("Segoe UI", 14.)?;
+        let name_fmt = left("Segoe UI", 13.)?;
+        let ink = s.create_solid_brush(ColorF::new(0.91, 0.91, 0.92, 1.))?;
+        let dim = s.create_solid_brush(ColorF::new(0.72, 0.72, 0.74, 1.))?;
+        let row_fill = s.create_solid_brush(ColorF::new(0.09, 0.097, 0.113, 0.55))?;
+        let live = s.create_solid_brush(crate::accent::system_accent_alpha(0.98))?;
+        let line = s.create_solid_brush(ColorF::new(1., 1., 1., 0.1))?;
+        let rect = Rect::from_xywh;
+        super::outline(s, rect(0.5, 0.5, w - 1., h - 1.), 13.)?;
+
+        s.fill_rounded_rect(
+            &RoundedRect::uniform(rect(10., 10., 36., 36.), radius),
+            &row_fill,
+        );
+        s.draw_text("\u{E72B}", &icon, &rect(10., 10., 36., 36.), &ink);
+        s.draw_text("Audio output", &title, &rect(54., 10., 200., 36.), &ink);
+        s.fill_rect(&rect(0., 52.5, w, 1.), &line);
+
+        if self.outputs.is_empty() {
+            let empty = centered("Segoe UI", 12.)?;
+            s.draw_text("No output devices", &empty, &rect(0., 140., w, 40.), &dim);
+            return Ok(());
+        }
+
+        for (i, d) in self.outputs.iter().take(6).enumerate() {
+            let r = Self::audio_row(i);
+            let active = self.default_out.as_ref() == Some(&d.id);
+            s.fill_rounded_rect(
+                &RoundedRect::uniform(r, 8.),
+                if active { &live } else { &row_fill },
+            );
+            s.draw_text("\u{E767}", &icon, &rect(r.left + 4., r.top, 36., 40.), &ink);
+            let name = if d.name.chars().count() > 30 {
+                format!("{}\u{2026}", d.name.chars().take(28).collect::<String>())
+            } else {
+                d.name.clone()
+            };
+            s.draw_text(
+                &name,
+                &name_fmt,
+                &rect(r.left + 44., r.top, 250., 40.),
+                &ink,
+            );
+            if active {
+                s.draw_text(
+                    "\u{E73E}",
+                    &icon,
+                    &rect(r.right - 36., r.top, 32., 40.),
+                    &ink,
                 );
             }
         }
