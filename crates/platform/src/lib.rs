@@ -75,6 +75,7 @@ mod wmf_bindings;
 
 pub mod autostart;
 pub mod backdrop_probe;
+pub mod bluetooth;
 pub mod clipboard;
 pub mod com;
 pub mod compat_report;
