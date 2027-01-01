@@ -176,10 +176,20 @@ impl Controls {
             msg::hi_i16(lp) as f32 / scale,
         );
         let inside = (51.0..w - 72.).contains(&x);
+        // Sub-pages only consume button-up; every other message must fall
+        // through to DefWindowProc, or WM_NCHITTEST is answered 0 and real
+        // mouse input dies before it ever becomes a click (found live: the
+        // panel froze for physical clicks while posted messages worked).
         if self.page == Page::WiFi {
+            if m != msg::WM_LBUTTONUP {
+                return None;
+            }
             return Some(self.handle_wifi(hwnd, m, wp, x, y));
         }
         if self.page == Page::Power {
+            if m != msg::WM_LBUTTONUP {
+                return None;
+            }
             return Some(self.handle_power(m, x, y));
         }
         Some(match m {
