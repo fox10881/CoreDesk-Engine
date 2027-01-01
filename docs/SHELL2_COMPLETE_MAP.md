@@ -244,6 +244,28 @@ if the network was NOT previously known and the join fails, forget the profile a
 the user is asked cleanly next time. Join success is polled through the scan list
 (10 × 1.5s), with an attempt-counter so an older attempt never disturbs a newer one.
 
+### 6.6b Audio output switching — implemented in CoreDesk (`audio_out.rs`)
+
+Enumeration is documented WASAPI: `IMMDeviceEnumerator.EnumAudioEndpoints(eRender,
+DEVICE_STATE_ACTIVE)`, friendly name from the endpoint property store
+(`DEVPKEY_Device_FriendlyName`), the endpoint id string is the stable handle.
+**Switching the default is the undocumented part:** `IPolicyConfig::SetDefaultEndpoint`
+— the COM call Windows' own sound page makes, binary-stable since Vista. vtable:
+three IUnknown slots, ten padding methods, then the setter
+`(this, PCWSTR endpoint_id, ERole)`. CLSID `870af99c-171d-4f9e-af0d-e63df40c2bc9`,
+IID `f8679f50-850a-41cf-9c72-430f290290c8`.
+
+Implementation notes from the landing, not the survey: undocumented COM is spoken
+in raw FFI in CoreDesk — no crate-generation interface machinery, because the
+`windows`/`windows-core` generations in the tree disagree and interface traits are
+generation-locked. Also the hard-won one: **the `windows::core::link!` declared
+function name IS the import name** — naming the Rust declaration anything but
+`CoCreateInstance` produces a binary that dies at load with
+STATUS_ENTRYPOINT_NOT_FOUND.
+
+Live-verified on real hardware: enumeration, default detection, and a round-trip
+switch (device A -> B -> A) driven both programmatically and through the panel UI.
+
 ### 6.7 Per-app volume, brightness, VPN — noted for later
 
 - Per-app volume: `IAudioSessionManager2`/`ISimpleAudioVolume` — documented, their `audio.rs` (~700 lines)
@@ -374,6 +396,10 @@ remains is wiring them into pixels, which is exactly what needs the live session
   probe-validated: the WiFi radio enumerates correctly)
 - ~~Hotspot platform layer~~ — **DONE** (`crates/platform/src/hotspot.rs`; probe-validated:
   this machine HAS a shareable connection, hotspot reads off)
+- ~~Audio output device picker~~ — **DONE** end-to-end (`crates/platform/src/audio_out.rs`
+  + the chevron beside the panel's volume slider opens a device page; row click switches
+  the machine's default). Live-verified in both directions: panel clicks changed the
+  Windows default output as measured independently
 - Virtual desktops read layer (registry enumeration, §6.8) — not started; no consumer
   exists in the near-term roadmap, the mechanism documentation stands ready
 
