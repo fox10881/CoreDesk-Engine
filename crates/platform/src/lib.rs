@@ -101,6 +101,7 @@ pub mod locale;
 pub mod memstats;
 pub mod monitors;
 pub mod msg;
+pub mod nightlight;
 pub mod notification_center;
 pub mod paint;
 pub mod perf_probe;
