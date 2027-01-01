@@ -345,12 +345,17 @@ but run slow WinRT work on a dedicated thread inside the platform layer and expo
 snapshot semantics — do NOT transplant smooth's command-loop architecture wholesale.
 The controls panel consumes snapshots; it must never wait on WinRT.
 
-Priorities when live verification resumes:
+Priorities when live verification resumes (platform layers all landed — what
+remains is wiring them into pixels, which is exactly what needs the live session):
 
-1. **Night light** — smallest, fully understood, purely testable parsing + one registry write
-2. **Bluetooth toggle + enumeration** — the tile needs the layout redesign anyway; the platform layer can be built and probe-tested headless before any pixel moves
-3. **WiFi password flow** — completes our existing page, no new visual surface
-4. **Airplane** — needs the radio work first (shared radio-power primitive)
+1. **The verified smoke pass over yesterday's gate-only batch** — start-menu pins,
+   middle-click, chevron flyout, Win+X, power menu, accent-following paint
+2. **Tile grid redesign** — third row collides with the slider at y 234 (tile row
+   bottoms at 217 minimum); the bluetooth/airplane/hotspot tiles all wait on this
+   single piece of visual work, and their platform layers are ready TODAY
+3. **WiFi password input field** — the profile XML layer is done and unit-tested;
+   what remains is text input in the networks page
+4. **Night light live toggle** — wired blind; one click in the live session proves it
 
 ---
 
@@ -358,9 +363,19 @@ Priorities when live verification resumes:
 
 ### Blind-safe NOW (no live verification needed)
 
-- Night light platform layer + unit tests (clean-room from §6.3)
-- Bluetooth enumeration probe binary — headless probe like the wlan one
-- WiFi password profile XML construction — pure string logic, unit-testable
+- ~~Night light platform layer + unit tests~~ — **DONE** (`crates/platform/src/nightlight.rs`,
+  wired to tile 5 of the controls panel, falls back to the settings page when the record is unreadable)
+- ~~Bluetooth enumeration probe binary~~ — **DONE** (`crates/platform/src/bluetooth.rs` +
+  `bluetooth_probe`; the probe established this machine has NO bluetooth hardware —
+  the tile must hide or degrade on exactly this answer)
+- ~~WiFi password profile XML construction~~ — **DONE** (`profile_xml` in wlan.rs, ten unit tests;
+  what remains is the password input field in the networks page — visual, deferred)
+- ~~Airplane mode platform layer~~ — **DONE** (`radios`/`airplane_on`/`set_airplane` in bluetooth.rs;
+  probe-validated: the WiFi radio enumerates correctly)
+- ~~Hotspot platform layer~~ — **DONE** (`crates/platform/src/hotspot.rs`; probe-validated:
+  this machine HAS a shareable connection, hotspot reads off)
+- Virtual desktops read layer (registry enumeration, §6.8) — not started; no consumer
+  exists in the near-term roadmap, the mechanism documentation stands ready
 
 ### Needs live verification first
 
