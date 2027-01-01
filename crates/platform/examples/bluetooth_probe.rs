@@ -4,6 +4,17 @@ use coredesk_platform::com::MtaGuard;
 fn main() {
     let _mta = MtaGuard::init().expect("mta init");
 
+    let radios = bluetooth::radios();
+    println!("radios: {}", radios.len());
+    for (kind, on) in &radios {
+        println!("  {:?} | {}", kind, if *on { "ON" } else { "off" });
+    }
+    match bluetooth::airplane_on() {
+        None => println!("airplane: n/a (no radios)"),
+        Some(true) => println!("airplane: ON"),
+        Some(false) => println!("airplane: off"),
+    }
+
     match bluetooth::radio_on() {
         None => println!("radio: NONE (no bluetooth radio on this machine)"),
         Some(true) => println!("radio: ON"),

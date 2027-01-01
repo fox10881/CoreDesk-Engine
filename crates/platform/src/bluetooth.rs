@@ -203,6 +203,51 @@ pub fn batteries() -> Vec<Battery> {
     out
 }
 
+/// Every radio kind the machine carries — WiFi, bluetooth, mobile broadband —
+/// with its on/off state. Airplane mode has no system switch of its own: it
+/// IS the aggregate of these, which is why the tile reads and writes them
+/// rather than any single flag.
+pub fn radios() -> Vec<(RadioKind, bool)> {
+    let Ok(all) = Radio::GetRadiosAsync().and_then(|a| a.join()) else {
+        return vec![];
+    };
+    all.into_iter()
+        .filter_map(|r| {
+            let kind = r.Kind().ok()?;
+            let on = r.State().is_ok_and(|s| s == RadioState::On);
+            Some((kind, on))
+        })
+        .collect()
+}
+
+/// Whether every radio is off — the airplane-mode question, answered honestly:
+/// `None` when the machine carries no radios at all (the tile hides then).
+pub fn airplane_on() -> Option<bool> {
+    let all = radios();
+    if all.is_empty() {
+        return None;
+    }
+    Some(all.iter().all(|(_, on)| !on))
+}
+
+/// Switches every radio — what the airplane tile means. `false` when access
+/// is denied or not a single radio accepted; partial success is reported as
+/// success because the radios that refused are the driver's honest answer.
+pub fn set_airplane(on: bool) -> bool {
+    let _ = Radio::RequestAccessAsync().and_then(|a| a.join());
+    let Ok(all) = Radio::GetRadiosAsync().and_then(|a| a.join()) else {
+        return false;
+    };
+    let target = if on { RadioState::On } else { RadioState::Off };
+    let mut any = false;
+    for radio in all {
+        if radio.SetStateAsync(target).and_then(|a| a.join()).is_ok() {
+            any = true;
+        }
+    }
+    any
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
