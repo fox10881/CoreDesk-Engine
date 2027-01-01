@@ -63,6 +63,9 @@ pub struct Controls {
     power_mode: Option<power::PowerMode>,
     /// AC/DC at panel-open time — the mode written back uses the same source.
     power_ac: bool,
+    /// Night light state as last read — `None` when the record is missing
+    /// or in a shape the platform refuses to touch.
+    night_light: Option<bool>,
 }
 
 fn level_at(x: f32, w: f32) -> u8 {
@@ -104,12 +107,20 @@ impl Controls {
             connecting: None,
             power_mode: None,
             power_ac: power::on_ac_power(),
+            night_light: coredesk_platform::nightlight::is_on(),
         }
     }
     pub fn refresh(&mut self) -> bool {
         let state = Snapshot::read();
         let mut dirty = state != self.state;
         self.state = state;
+        // Cheap registry read, and the record is the only place the truth
+        // lives — the tile must follow a switch made in Windows settings too.
+        let night = coredesk_platform::nightlight::is_on();
+        if night != self.night_light {
+            self.night_light = night;
+            dirty = true;
+        }
         if self.page == Page::WiFi {
             dirty |= self.refresh_networks();
         }
@@ -226,6 +237,16 @@ impl Controls {
                         self.power_ac = power::on_ac_power();
                         self.page = Page::Power;
                         return Some(Response::Paint);
+                    }
+                    if i == 5 {
+                        // Night light toggles right here — the settings page
+                        // remains the fallback when the record is missing or
+                        // in a shape the platform refuses to write.
+                        let want = !self.night_light.unwrap_or(false);
+                        if coredesk_platform::nightlight::set(want) {
+                            self.night_light = Some(want);
+                            return Some(Response::Paint);
+                        }
                     }
                 }
                 let page = if let Some(i) = (0..6).find(|i| {
@@ -406,7 +427,7 @@ impl Controls {
                     s.draw_text(glyph, &icon, &rect(r.left + 23., r.top, 28., 48.), &ink);
                     s.draw_text("›", &label, &rect(r.left + 53., r.top, 14., 48.), &ink);
                 } else {
-                    button(r, glyph, false)?;
+                    button(r, glyph, i == 5 && self.night_light == Some(true))?;
                 }
             }
             let name = if name.chars().count() > 15 {
