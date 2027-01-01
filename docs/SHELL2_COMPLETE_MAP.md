@@ -258,7 +258,17 @@ the user is asked cleanly next time. Join success is polled through the scan lis
 These were not on our parity gap list at all. Each is validated by a working
 GPL implementation; the facts are extracted here, the code is not copied.
 
-#### Media controls (SMTC) — fully documented WinRT, no reverse engineering
+#### Media controls (SMTC) — already shipped in CoreDesk; smooth confirms the approach
+
+Correction: this mechanism was never missing — `crates/app/src/media.rs` implements
+GSMTC end-to-end (worker thread, diff-polling at 1.2 s, transport commands,
+album art relayed to the visualizer widget). What the reference survey adds is
+confirmation plus refinement ideas, not a new capability. Where the two differ:
+ours polls (no WinRT dispatcher on the worker — a deliberate, simpler choice);
+theirs is event-driven with a 40 ms settle. Their quiet-player filtering and
+the 1.5 s position-equality trick are candidate refinements, not gaps.
+
+The documented surface for the record:
 
 `Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager` — the
 same API Windows' own quick-settings media widget uses. Operational facts that
